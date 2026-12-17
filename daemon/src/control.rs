@@ -1,0 +1,343 @@
+use crate::colab_runtime;
+use crate::config::escape_json;
+use crate::connectors;
+use crate::json_util::parse_json;
+use crate::models_hub;
+use crate::presets::evaluate_vram_fit;
+use crate::state::SharedState;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+
+pub fn spawn_control_server(state: Arc<SharedState>) -> std::io::Result<u16> {
+    let port = state.config.read().expect("config").control_port;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let bound = listener.local_addr()?.port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let st = Arc::clone(&state);
+            thread::spawn(move || handle_control_connection(stream, st));
+        }
+    });
+    Ok(bound)
+}
+
+pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>) {
+    let Some((method, target, body)) = read_http_request(&mut stream) else {
+        return;
+    };
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+
+    match (method.as_str(), path) {
+        ("GET", "/health") => write_json(&mut stream, 200, "OK", "{\"ok\":true}"),
+        ("GET", "/status") => {
+            connectors::refresh_connectors(&state);
+            write_json(&mut stream, 200, "OK", &state.to_status_json());
+        }
+        ("POST", "/onboarding/refresh") => {
+            colab_runtime::inspect_prerequisites(&state);
+            connectors::refresh_connectors(&state);
+            write_json(&mut stream, 200, "OK", &state.to_status_json());
+        }
+        ("POST", "/onboarding/install-tools") => {
+            let json = colab_runtime::install_colab_tools_async(Arc::clone(&state));
+            write_json(&mut stream, 202, "Accepted", &json);
+        }
+        ("POST", "/onboarding/google-auth") => match colab_runtime::trigger_google_auth_async(Arc::clone(&state)) {
+            Ok(json) => write_json(&mut stream, 202, "Accepted", &json),
+            Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+        },
+        ("POST", "/onboarding/logout") => match colab_runtime::google_logout(&state) {
+            Ok(json) => write_json(&mut stream, 200, "OK", &json),
+            Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+        },
+        ("POST", "/onboarding/open-billing") => {
+            colab_runtime::open_colab_billing();
+            write_json(&mut stream, 200, "OK", "{\"ok\":true}");
+        }
+        ("POST", "/config") => {
+            let Ok(val) = parse_json(&body) else {
+                write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
+                return;
+            };
+            if let Some(mcp) = val.get("remote_mcp_url").and_then(|v| v.as_str())
+                && !mcp.trim().is_empty()
+                && !mcp.trim().starts_with("https://")
+            {
+                write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Remote MCP URL must use https://\"}");
+                return;
+            }
+            let updated = {
+                let mut cfg = state.config.write().expect("config");
+                if let Some(s) = val.get("language").and_then(|v| v.as_str())
+                    && matches!(s, "en" | "fr")
+                {
+                    cfg.language = s.to_string();
+                }
+                if let Some(s) = val.get("appearance_mode").and_then(|v| v.as_str())
+                    && matches!(s, "system" | "dark" | "light")
+                {
+                    cfg.appearance_mode = s.to_string();
+                }
+                if let Some(b) = val.get("onboarding_completed").and_then(|v| v.as_bool()) {
+                    cfg.onboarding_completed = b;
+                }
+                if let Some(s) = val.get("execution_mode").and_then(|v| v.as_str())
+                    && matches!(s, "colab" | "mac_local")
+                {
+                    cfg.execution_mode = s.to_string();
+                }
+                if let Some(s) = val.get("gpu_type").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.gpu_type = s.trim().to_ascii_uppercase();
+                }
+                if let Some(b) = val.get("high_mem").and_then(|v| v.as_bool()) {
+                    cfg.high_mem = b;
+                }
+                if let Some(n) = val.get("context_length").and_then(|v| v.as_u64()) {
+                    cfg.context_length = (n as u32).clamp(2048, 262144);
+                }
+                if let Some(s) = val.get("model_preset_id").and_then(|v| v.as_str()) {
+                    cfg.model_preset_id = s.to_string();
+                }
+                if let Some(s) = val.get("model_source").and_then(|v| v.as_str()) {
+                    cfg.model_source = s.to_string();
+                }
+                if let Some(s) = val.get("model_repo").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.model_repo = models_hub::normalize_hf_repo_input(s);
+                }
+                if let Some(s) = val.get("model_file").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.model_file = s.trim().to_string();
+                }
+                if let Some(s) = val.get("model_alias").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.model_alias = s.trim().to_string();
+                }
+                if let Some(f) = val.get("model_vram_gb").and_then(|v| v.as_f64())
+                    && f >= 0.5
+                {
+                    cfg.model_vram_gb = f;
+                }
+                if let Some(b) = val.get("enable_tts").and_then(|v| v.as_bool()) {
+                    cfg.enable_tts = b;
+                }
+                if let Some(s) = val.get("tts_model").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.tts_model = s.trim().to_string();
+                }
+                if let Some(n) = val.get("idle_timeout_seconds").and_then(|v| v.as_u64()) {
+                    cfg.idle_timeout_seconds = n.clamp(300, 14400);
+                }
+                if let Some(b) = val.get("auto_wake").and_then(|v| v.as_bool()) {
+                    cfg.auto_wake = b;
+                }
+                if let Some(s) = val.get("remote_mcp_url").and_then(|v| v.as_str()) {
+                    let t = s.trim();
+                    cfg.remote_mcp_url = if t.is_empty() { None } else { Some(t.to_string()) };
+                }
+                cfg.clone()
+            };
+            let _ = updated.save(&state.config_path);
+            connectors::refresh_connectors(&state);
+            state.push_log("KOINO labstudio configuration updated.");
+            write_json(&mut stream, 200, "OK", &state.to_status_json());
+        }
+        ("POST", "/vram/check") => {
+            let cfg = state.config.read().expect("config").clone();
+            let val = parse_json(&body).ok();
+            let gpu = val.as_ref().and_then(|v| v.get("gpu_type")).and_then(|v| v.as_str()).unwrap_or(&cfg.gpu_type);
+            let weight = val.as_ref().and_then(|v| v.get("model_vram_gb")).and_then(|v| v.as_f64()).unwrap_or(cfg.model_vram_gb);
+            let ctx = val.as_ref().and_then(|v| v.get("context_length")).and_then(|v| v.as_u64()).map(|n| n as u32).unwrap_or(cfg.context_length);
+            let tts = val.as_ref().and_then(|v| v.get("enable_tts")).and_then(|v| v.as_bool()).unwrap_or(cfg.enable_tts);
+            let fit = evaluate_vram_fit(gpu, weight, ctx, tts);
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!(
+                    "{{\"status\":\"{}\",\"estimated_vram_gb\":{:.1},\"available_vram_gb\":{:.1},\"message_en\":\"{}\",\"message_fr\":\"{}\"}}",
+                    escape_json(&fit.status),
+                    fit.estimated_vram_gb,
+                    fit.available_vram_gb,
+                    escape_json(&fit.message_en),
+                    escape_json(&fit.message_fr),
+                ),
+            );
+        }
+        ("POST", "/runtime/start") => {
+            let cfg = state.config.read().expect("config").clone();
+            let confirmed = parse_json(&body)
+                .ok()
+                .and_then(|v| v.get("confirmed").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            if cfg.execution_mode == "colab" && cfg.gpu_type != "CPU" && !confirmed {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "{\"ok\":false,\"error\":\"Explicit user confirmation required before allocating a billable Colab GPU\"}",
+                );
+                return;
+            }
+            let st = Arc::clone(&state);
+            thread::spawn(move || colab_runtime::start_runtime(st));
+            write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
+        }
+        ("POST", "/runtime/stop") => {
+            let st = Arc::clone(&state);
+            thread::spawn(move || colab_runtime::stop_runtime(st));
+            write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
+        }
+        ("GET", "/models/catalog") => {
+            let q = query_param(query, "q").unwrap_or_default();
+            let src = query_param(query, "source").unwrap_or_else(|| "all".to_string());
+            let gguf = query_param(query, "gguf").map(|v| v == "1" || v == "true").unwrap_or(false);
+            write_json(&mut stream, 200, "OK", &models_hub::search_catalog(&state, &q, &src, gguf));
+        }
+        ("GET", "/models/hf/inspect") => {
+            let repo = query_param(query, "repo").unwrap_or_default();
+            match models_hub::inspect_hf_repo(&repo) {
+                Ok(json) => write_json(&mut stream, 200, "OK", &json),
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+            }
+        }
+        ("POST", "/models/hf/download") => {
+            let Ok(val) = parse_json(&body) else {
+                write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
+                return;
+            };
+            let repo = val.get("repo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let file = val.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let sha = val.get("sha256").and_then(|v| v.as_str()).map(|s| s.to_string());
+            match models_hub::start_hf_download(Arc::clone(&state), repo, file, sha) {
+                Ok(json) => write_json(&mut stream, 202, "Accepted", &json),
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+            }
+        }
+        ("GET", "/models/ollama/local") => write_json(&mut stream, 200, "OK", &models_hub::ollama_local_json()),
+        ("POST", "/models/ollama/start") => match models_hub::start_ollama_service(&state) {
+            Ok(json) => write_json(&mut stream, 200, "OK", &json),
+            Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+        },
+        ("POST", "/models/ollama/pull") => {
+            let model = parse_json(&body).ok().and_then(|v| v.get("model").and_then(|s| s.as_str()).map(|s| s.to_string())).unwrap_or_default();
+            match models_hub::start_ollama_pull(Arc::clone(&state), model) {
+                Ok(json) => write_json(&mut stream, 202, "Accepted", &json),
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+            }
+        }
+        ("POST", "/connectors/apply") => {
+            let target_id = parse_json(&body).ok().and_then(|v| v.get("id").and_then(|s| s.as_str()).map(|s| s.to_string())).unwrap_or_default();
+            let cfg = state.config.read().expect("config").clone();
+            match target_id.as_str() {
+                "hermes" => match connectors::apply_hermes_connector(&cfg, &state.gateway_key) {
+                    Ok(p) => {
+                        connectors::refresh_connectors(&state);
+                        state.push_log(&format!("Hermes Agent configured in {}", p.display()));
+                        write_json(&mut stream, 200, "OK", &format!("{{\"ok\":true,\"path\":\"{}\"}}", escape_json(&p.display().to_string())));
+                    }
+                    Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+                },
+                "claude_code" => match connectors::apply_claude_mcp_connector() {
+                    Ok(msg) => {
+                        connectors::refresh_connectors(&state);
+                        state.push_log(&msg);
+                        write_json(&mut stream, 200, "OK", &format!("{{\"ok\":true,\"message\":\"{}\"}}", escape_json(&msg)));
+                    }
+                    Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+                },
+                _ => write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Unsupported auto-configure connector\"}"),
+            }
+        }
+        ("POST", "/connectors/reveal-key") => {
+            write_json(&mut stream, 200, "OK", &format!("{{\"api_key\":\"{}\"}}", escape_json(&state.gateway_key)));
+        }
+        ("POST", "/system/launchd") => {
+            let enabled = parse_json(&body).ok().and_then(|v| v.get("enabled").and_then(|b| b.as_bool())).unwrap_or(false);
+            match colab_runtime::set_launchd_autostart(&state, enabled) {
+                Ok(()) => write_json(&mut stream, 200, "OK", &state.to_status_json()),
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+            }
+        }
+        _ => write_json(&mut stream, 404, "Not Found", "{\"ok\":false,\"error\":\"Not found\"}"),
+    }
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+    let mut buf = [0u8; 32768];
+    let n = stream.read(&mut buf).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+    let (head, body_initial) = raw.split_once("\r\n\r\n")?;
+    let mut lines = head.lines();
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_ascii_uppercase();
+    let target = parts.next()?.to_string();
+
+    let mut content_len = 0usize;
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_len = v.trim().parse::<usize>().unwrap_or(0).min(1_048_576);
+        }
+    }
+    let mut body = body_initial.as_bytes().to_vec();
+    while body.len() < content_len {
+        let mut extra = vec![0u8; (content_len - body.len()).min(8192)];
+        let Ok(m) = stream.read(&mut extra) else { break };
+        if m == 0 { break; }
+        body.extend_from_slice(&extra[..m]);
+    }
+    Some((method, target, String::from_utf8_lossy(&body[..body.len().min(content_len.max(body.len()))]).into_owned()))
+}
+
+fn query_param(query: &str, name: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == name
+        {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let Ok(val) = u8::from_str_radix(&String::from_utf8_lossy(&b[i + 1..i + 3]), 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn write_json(stream: &mut TcpStream, code: u16, reason: &str, json: &str) {
+    let resp = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        json.len(),
+        json
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}

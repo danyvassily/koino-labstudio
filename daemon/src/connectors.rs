@@ -1,0 +1,224 @@
+use crate::colab_runtime::{augmented_path, find_binary};
+use crate::config::{AppConfig, home_dir, mask_key_preview};
+use crate::state::{ConnectorInfo, SharedState};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+
+pub fn refresh_connectors(state: &Arc<SharedState>) -> Vec<ConnectorInfo> {
+    let cfg = state.config.read().expect("config").clone();
+    let list = build_connectors(&cfg, &state.gateway_key);
+    state.inner.lock().expect("state").connectors = list.clone();
+    list
+}
+
+pub fn build_connectors(cfg: &AppConfig, gateway_key: &str) -> Vec<ConnectorInfo> {
+    let key_preview = mask_key_preview(gateway_key);
+    let hermes_cfg_path = home_dir().join(".hermes/config.yaml");
+    let hermes_installed = hermes_cfg_path.exists() || find_binary("hermes").is_some();
+    let hermes_configured = fs::read_to_string(&hermes_cfg_path)
+        .map(|s| s.contains("127.0.0.1:18080") || s.contains("koino-colab"))
+        .unwrap_or(false);
+
+    let claude_bin = find_binary("claude");
+    let claude_mcp_ready = claude_bin.as_ref().is_some_and(|bin| {
+        Command::new(bin)
+            .env("PATH", augmented_path())
+            .args(["mcp", "list"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("colab-mcp"))
+            .unwrap_or(false)
+    });
+
+    let mcp_url = cfg.remote_mcp_url.clone().unwrap_or_default();
+    let chatgpt_ready = mcp_url.starts_with("https://");
+
+    let hermes_snippet = format!(
+        concat!(
+            "model:\n",
+            "  default: {}\n",
+            "  provider: koino-colab\n",
+            "  base_url: http://127.0.0.1:{}/v1\n",
+            "  api_key: {}\n",
+            "custom_providers:\n",
+            "  - name: koino-colab\n",
+            "    base_url: http://127.0.0.1:{}/v1\n",
+            "    api_key: {}\n"
+        ),
+        cfg.model_alias,
+        cfg.llm_listen_port,
+        key_preview,
+        cfg.llm_listen_port,
+        key_preview,
+    );
+
+    let antigravity_mcp_json = concat!(
+        "{\n",
+        "  \"mcpServers\": {\n",
+        "    \"colab-mcp\": {\n",
+        "      \"command\": \"uvx\",\n",
+        "      \"args\": [\"git+https://github.com/googlecolab/colab-mcp\"],\n",
+        "      \"timeout\": 30000\n",
+        "    }\n",
+        "  }\n",
+        "}"
+    )
+    .to_string();
+
+    let universal_openai_snippet = format!(
+        concat!(
+            "# Any OpenAI-compatible app (Cursor, Open WebUI, Continue, Zed, Python SDK)\n",
+            "BASE_URL = \"http://127.0.0.1:{}/v1\"\n",
+            "MODEL    = \"{}\"\n",
+            "API_KEY  = \"{}\"\n"
+        ),
+        cfg.llm_listen_port, cfg.model_alias, key_preview
+    );
+
+    vec![
+        ConnectorInfo {
+            id: "hermes".to_string(),
+            name: "Hermes Agent".to_string(),
+            kind: "openai_gateway".to_string(),
+            ready: hermes_configured,
+            status_label: if hermes_configured {
+                "Connected".to_string()
+            } else if hermes_installed {
+                "Ready to link".to_string()
+            } else {
+                "Config ready".to_string()
+            },
+            endpoint: format!("http://127.0.0.1:{}/v1", cfg.llm_listen_port),
+            summary_en: "Direct OpenAI-compatible local gateway routing Hermes text & voice through your Colab GPU with automatic idle wake.".to_string(),
+            summary_fr: "Passerelle OpenAI locale dédiée routant Hermès (texte & voix) vers votre GPU Colab avec réveil automatique.".to_string(),
+            snippet: hermes_snippet,
+            can_auto_configure: true,
+        },
+        ConnectorInfo {
+            id: "claude_code".to_string(),
+            name: "Claude Code".to_string(),
+            kind: "mcp_local".to_string(),
+            ready: claude_mcp_ready,
+            status_label: if claude_mcp_ready {
+                "MCP Connected".to_string()
+            } else if claude_bin.is_some() {
+                "CLI detected".to_string()
+            } else {
+                "CLI not installed".to_string()
+            },
+            endpoint: "uvx git+https://github.com/googlecolab/colab-mcp".to_string(),
+            summary_en: "Registers Google's official colab-mcp server in Claude Code so Claude can run notebooks & code directly on Colab.".to_string(),
+            summary_fr: "Enregistre le serveur officiel googlecolab/colab-mcp dans Claude Code en 1 clic.".to_string(),
+            snippet: format!(
+                "claude mcp add colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp\n# Optional OpenAI endpoint: http://127.0.0.1:{}/v1",
+                cfg.llm_listen_port
+            ),
+            can_auto_configure: claude_bin.is_some(),
+        },
+        ConnectorInfo {
+            id: "antigravity".to_string(),
+            name: "Antigravity / Gemini CLI / Windsurf".to_string(),
+            kind: "mcp_local".to_string(),
+            ready: find_binary("colab-mcp").is_some(),
+            status_label: if find_binary("colab-mcp").is_some() {
+                "MCP Binary Ready".to_string()
+            } else {
+                "Install Tools".to_string()
+            },
+            endpoint: "colab-mcp (stdio)".to_string(),
+            summary_en: "Standard mcpServers JSON block for Antigravity, Gemini CLI, Windsurf, or any MCP-compatible coding agent.".to_string(),
+            summary_fr: "Bloc JSON mcpServers prêt à coller pour Antigravity, Gemini CLI, Windsurf ou tout agent MCP.".to_string(),
+            snippet: antigravity_mcp_json,
+            can_auto_configure: false,
+        },
+        ConnectorInfo {
+            id: "openai_universal".to_string(),
+            name: "Universal OpenAI API (Cursor / Open WebUI / SDK)".to_string(),
+            kind: "openai_gateway".to_string(),
+            ready: true,
+            status_label: "Always Ready".to_string(),
+            endpoint: format!("http://127.0.0.1:{}/v1", cfg.llm_listen_port),
+            summary_en: "Works with Cursor, Open WebUI, Continue, Zed, LM Studio clients, and official OpenAI Python/JS SDKs.".to_string(),
+            summary_fr: "Compatible Cursor, Open WebUI, Continue, Zed et SDK OpenAI Python/JS sans modification.".to_string(),
+            snippet: universal_openai_snippet,
+            can_auto_configure: false,
+        },
+        ConnectorInfo {
+            id: "chatgpt".to_string(),
+            name: "ChatGPT (Remote HTTPS MCP)".to_string(),
+            kind: "mcp_remote".to_string(),
+            ready: chatgpt_ready,
+            status_label: if chatgpt_ready { "HTTPS Configured".to_string() } else { "Needs HTTPS URL".to_string() },
+            endpoint: if chatgpt_ready { mcp_url } else { "https://<your-tunnel>/mcp".to_string() },
+            summary_en: "ChatGPT cloud connectors require a public HTTPS MCP endpoint (such as Cloudflare Tunnel or ngrok) — never bare localhost.".to_string(),
+            summary_fr: "ChatGPT cloud exige une URL MCP HTTPS distante (ex. tunnel sécurisé Cloudflare) — jamais 127.0.0.1 en direct.".to_string(),
+            snippet: "cloudflared tunnel --url http://127.0.0.1:18080".to_string(),
+            can_auto_configure: false,
+        },
+    ]
+}
+
+pub fn apply_hermes_connector(cfg: &AppConfig, gateway_key: &str) -> Result<PathBuf, String> {
+    let dir = home_dir().join(".hermes");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let cfg_file = dir.join("config.yaml");
+    let existing = fs::read_to_string(&cfg_file).unwrap_or_default();
+    if cfg_file.exists() {
+        let bak = dir.join("config.yaml.koino.bak");
+        let _ = fs::copy(&cfg_file, bak);
+    }
+
+    let updated = merge_hermes_yaml(&existing, cfg, gateway_key);
+    fs::write(&cfg_file, updated).map_err(|e| e.to_string())?;
+    Ok(cfg_file)
+}
+
+pub fn merge_hermes_yaml(existing: &str, cfg: &AppConfig, gateway_key: &str) -> String {
+    let base_url = format!("http://127.0.0.1:{}/v1", cfg.llm_listen_port);
+    if existing.trim().is_empty() {
+        return format!(
+            "model:\n  default: {}\n  provider: koino-colab\n  base_url: {base_url}\n  api_key: {gateway_key}\ncustom_providers:\n  - name: koino-colab\n    base_url: {base_url}\n    api_key: {gateway_key}\n",
+            cfg.model_alias
+        );
+    }
+    let marker = "# --- KOINO labstudio managed provider ---";
+    let base = if let Some(idx) = existing.find(marker) {
+        existing[..idx].trim_end().to_string()
+    } else {
+        existing.trim_end().to_string()
+    };
+    format!(
+        "{base}\n\n{marker}\n# Default Base URL: {base_url} | Model: {}\n# Local Key: {gateway_key}\n",
+        cfg.model_alias
+    )
+}
+
+pub fn apply_claude_mcp_connector() -> Result<String, String> {
+    let Some(claude) = find_binary("claude") else {
+        return Err("Claude Code CLI (`claude`) not found in PATH.".to_string());
+    };
+    let out = Command::new(claude)
+        .env("PATH", augmented_path())
+        .args([
+            "mcp",
+            "add",
+            "--scope",
+            "user",
+            "colab-mcp",
+            "--",
+            "uvx",
+            "git+https://github.com/googlecolab/colab-mcp",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("already exists") {
+            return Ok("colab-mcp already registered in Claude Code.".to_string());
+        }
+        return Err(stderr.trim().to_string());
+    }
+    Ok("Registered colab-mcp in Claude Code cleanly.".to_string())
+}

@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build & verify macOS bundle
+        run: ./scripts/build.sh
+      - name: Run unit tests & hygiene audit
+        run: ./scripts/run_tests.sh
+      - name: Package DMG
+        run: ./scripts/package_dmg.sh

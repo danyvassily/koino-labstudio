@@ -1,0 +1,276 @@
+import AppKit
+import Foundation
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class StudioController {
+    var activeTab: CockpitTab = .gateway
+    var showOnboarding: Bool = false
+    var onboardingStep: Int = 1
+
+    var status: StudioStatus?
+    var daemonReachable: Bool = false
+    var taskError: String?
+    var toastMessage: String?
+
+    var catalogItems: [CatalogItem] = []
+    var catalogLoading: Bool = false
+    var inspectedRepo: HfRepoInspectResponse?
+    var inspectingRepo: Bool = false
+
+    private let controlPort: Int
+    private var pollTask: Task<Void, Never>?
+    private let session: URLSession
+    private var hasAppliedInitialOnboardingCheck: Bool = false
+
+    init(controlPort: Int? = nil, autoPoll: Bool = true, autoStartDaemon: Bool = true) {
+        let envPort = ProcessInfo.processInfo.environment["KOINO_CONTROL_PORT"].flatMap { Int($0) }
+        self.controlPort = controlPort ?? envPort ?? 18089
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 6
+        self.session = URLSession(configuration: cfg)
+
+        if autoPoll {
+            pollTask = Task { [weak self] in
+                await self?.runPollLoop(autoStart: autoStartDaemon)
+            }
+        }
+    }
+
+    var lang: String {
+        status?.config.language ?? "en"
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch status?.config.appearanceMode {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
+    var isInferenceActive: Bool {
+        guard let tel = status?.telemetry else { return false }
+        return tel.activeLlmRequests > 0 || tel.activeTtsRequests > 0
+    }
+
+    var menuBarSymbol: String {
+        if isInferenceActive { return "waveform.circle.fill" }
+        switch status?.state {
+        case "running": return "bolt.horizontal.circle.fill"
+        case "starting": return "arrow.triangle.2.circlepath.circle"
+        case "error": return "exclamationmark.triangle.fill"
+        default: return "cube.transparent"
+        }
+    }
+
+    func launchDaemonIfNeeded() {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/koino-labstudio-daemon")
+        let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/koino-labstudio-daemon")
+        let exe = FileManager.default.fileExists(atPath: bundled.path) ? bundled : installed
+        guard FileManager.default.isExecutableFile(atPath: exe.path) else { return }
+        let p = Process()
+        p.executableURL = exe
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+    }
+
+    private func runPollLoop(autoStart: Bool) async {
+        await refresh()
+        if !daemonReachable && autoStart {
+            launchDaemonIfNeeded()
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(350))
+                await refresh()
+                if daemonReachable { break }
+            }
+        }
+        while !Task.isCancelled {
+            let intervalMs: Int = if isInferenceActive || status?.state == "starting" || (status?.tasks.contains(where: { $0.status == "running" }) == true) {
+                450
+            } else if status?.state == "running" {
+                1200
+            } else {
+                2000
+            }
+            try? await Task.sleep(for: .milliseconds(intervalMs))
+            await refresh()
+        }
+    }
+
+    func refresh() async {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/status") else { return }
+        do {
+            let (data, resp) = try await session.data(from: url)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                let decoded = try JSONDecoder().decode(StudioStatus.self, from: data)
+                self.status = decoded
+                self.daemonReachable = true
+                if !hasAppliedInitialOnboardingCheck {
+                    hasAppliedInitialOnboardingCheck = true
+                    if !decoded.config.onboardingCompleted {
+                        self.showOnboarding = true
+                    }
+                }
+            }
+        } catch {
+            self.daemonReachable = false
+        }
+    }
+
+    @discardableResult
+    private func postJSON(_ path: String, payload: [String: Any] = [:]) async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)\(path)") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            if (200...299).contains(code) {
+                if let decoded = try? JSONDecoder().decode(StudioStatus.self, from: data) {
+                    self.status = decoded
+                } else {
+                    await refresh()
+                }
+                return true
+            } else {
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let err = obj["error"] as? String {
+                    self.taskError = err
+                }
+                return false
+            }
+        } catch {
+            self.taskError = error.localizedDescription
+            return false
+        }
+    }
+
+    func updateConfig(_ fields: [String: Any]) async {
+        _ = await postJSON("/config", payload: fields)
+    }
+
+    func installColabTools() async {
+        _ = await postJSON("/onboarding/install-tools")
+    }
+
+    func triggerGoogleAuth() async {
+        _ = await postJSON("/onboarding/google-auth")
+    }
+
+    func googleLogout() async {
+        _ = await postJSON("/onboarding/logout")
+    }
+
+    func openColabBilling() async {
+        _ = await postJSON("/onboarding/open-billing")
+    }
+
+    func refreshPrerequisites() async {
+        _ = await postJSON("/onboarding/refresh")
+    }
+
+    func startRuntime(confirmed: Bool) async {
+        _ = await postJSON("/runtime/start", payload: ["confirmed": confirmed])
+    }
+
+    func stopRuntime() async {
+        _ = await postJSON("/runtime/stop")
+    }
+
+    func setLaunchdAutostart(_ enabled: Bool) async {
+        _ = await postJSON("/system/launchd", payload: ["enabled": enabled])
+    }
+
+    func searchCatalog(query: String, source: String = "all", ggufOnly: Bool = false) async {
+        catalogLoading = true
+        defer { catalogLoading = false }
+        let qEsc = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let sEsc = source.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "all"
+        let gFlag = ggufOnly ? "1" : "0"
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/catalog?q=\(qEsc)&source=\(sEsc)&gguf=\(gFlag)") else { return }
+        do {
+            let (data, _) = try await session.data(from: url)
+            let decoded = try JSONDecoder().decode(CatalogResponse.self, from: data)
+            self.catalogItems = decoded.items
+        } catch {
+            self.taskError = error.localizedDescription
+        }
+    }
+
+    func inspectHfRepo(_ repo: String) async {
+        inspectingRepo = true
+        defer { inspectingRepo = false }
+        let rEsc = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/hf/inspect?repo=\(rEsc)") else { return }
+        do {
+            let (data, resp) = try await session.data(from: url)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                self.inspectedRepo = try JSONDecoder().decode(HfRepoInspectResponse.self, from: data)
+            } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let err = obj["error"] as? String {
+                self.taskError = err
+            }
+        } catch {
+            self.taskError = error.localizedDescription
+        }
+    }
+
+    func pullOllamaModel(_ model: String) async {
+        _ = await postJSON("/models/ollama/pull", payload: ["model": model])
+    }
+
+    func downloadHfToMac(repo: String, filename: String, sha256: String?) async {
+        var body: [String: Any] = ["repo": repo, "filename": filename]
+        if let sha = sha256 { body["sha256"] = sha }
+        _ = await postJSON("/models/hf/download", payload: body)
+    }
+
+    func applyConnector(_ id: String) async {
+        let ok = await postJSON("/connectors/apply", payload: ["id": id])
+        if ok {
+            toastMessage = lang == "fr" ? "Connecteur \(id) configuré." : "Connector \(id) configured."
+        }
+    }
+
+    func copyLocalGatewayKey() async {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/connectors/reveal-key") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = Data("{}".utf8)
+        if let (data, _) = try? await session.data(for: req),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let key = obj["api_key"] as? String {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(key, forType: .string)
+            toastMessage = lang == "fr" ? "Clé API locale copiée dans le presse-papiers." : "Local API key copied to clipboard."
+        }
+    }
+
+    func copyText(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        toastMessage = lang == "fr" ? "Copié dans le presse-papiers." : "Copied to clipboard."
+    }
+
+    func saveHfToken(_ token: String) async {
+        if KeychainHelper.saveSecret(account: "hf_token", value: token) {
+            await refreshPrerequisites()
+            toastMessage = lang == "fr" ? "Jeton Hugging Face enregistré dans le Trousseau." : "Hugging Face token saved in macOS Keychain."
+        } else {
+            taskError = lang == "fr" ? "Jeton vide ou invalide." : "Empty or invalid token."
+        }
+    }
+
+    func deleteHfToken() async {
+        KeychainHelper.deleteSecret(account: "hf_token")
+        await refreshPrerequisites()
+    }
+}

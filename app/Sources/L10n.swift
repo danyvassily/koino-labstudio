@@ -1,0 +1,114 @@
+import Foundation
+
+enum L10n {
+    static func t(_ key: String, _ lang: String) -> String {
+        let isFr = lang == "fr"
+        switch key {
+        case "tab.gateway": return isFr ? "Passerelle" : "Gateway"
+        case "tab.hardware": return isFr ? "GPU & Modèles" : "GPU & Models"
+        case "tab.connectors": return isFr ? "Connecteurs" : "Connectors"
+        case "tab.system": return isFr ? "Système" : "System"
+
+        case "gateway.title": return isFr ? "Passerelle IA" : "AI Gateway"
+        case "gateway.start": return isFr ? "Démarrer GPU" : "Start GPU"
+        case "gateway.stop": return isFr ? "Libérer GPU" : "Stop GPU"
+        case "gateway.wizard": return isFr ? "Assistant" : "Setup Wizard"
+        case "gateway.status.running": return isFr ? "En ligne" : "Online"
+        case "gateway.status.working": return isFr ? "Requête en cours · GPU actif" : "Generating · GPU active"
+        case "gateway.status.starting": return isFr ? "Démarrage Colab…" : "Booting Colab…"
+        case "gateway.status.stopped": return isFr ? "En veille (0,00 u/h)" : "Sleeping (0.00/hr)"
+        case "gateway.status.error": return isFr ? "Attention" : "Needs attention"
+
+        case "metric.balance": return isFr ? "Solde Colab" : "Colab Balance"
+        case "metric.rate": return isFr ? "Consommation" : "Usage Rate"
+        case "metric.uptime": return isFr ? "Durée de session" : "Session Time"
+        case "metric.tokens": return isFr ? "Tokens produits" : "Tokens Produced"
+        case "metric.units": return isFr ? "unités" : "units"
+        case "metric.live": return isFr ? "en direct" : "live"
+
+        case "loc.title": return isFr ? "Emplacement du modèle IA" : "AI Model Location"
+        case "loc.model": return isFr ? "Modèle actif" : "Active Model"
+        case "loc.runtime": return isFr ? "Exécution" : "Execution"
+        case "loc.path": return isFr ? "Chemin fichier" : "File Path"
+        case "loc.voice": return isFr ? "Voix (TTS)" : "Voice (TTS)"
+        case "loc.ctx": return isFr ? "Contexte" : "Context"
+        case "loc.change": return isFr ? "Configurer GPU / Modèle" : "Configure GPU / Model"
+
+        case "tel.title": return isFr ? "Requêtes & tokens produits" : "Requests & Token Telemetry"
+        case "tel.idle": return isFr ? "Prêt" : "Ready"
+        case "tel.busy": return isFr ? "GPU au travail" : "GPU Working"
+        case "tel.out": return isFr ? "Session (sortie)" : "Session Output"
+        case "tel.in": return isFr ? "Session (entrée)" : "Session Input"
+        case "tel.total": return isFr ? "Cumul total" : "All-Time Output"
+        case "tel.speed": return isFr ? "Vitesse" : "Speed"
+        case "tel.empty": return isFr
+            ? "Aucune requête enregistrée. Connecte Hermès, Cursor ou curl vers http://127.0.0.1:18080/v1."
+            : "No requests yet. Point Hermes, Cursor, Open WebUI, or curl to http://127.0.0.1:18080/v1."
+
+        case "onb.title": return isFr ? "Configuration guidée KOINO labstudio" : "KOINO labstudio Guided Setup"
+        case "onb.step1": return isFr ? "1. Bienvenue" : "1. Welcome"
+        case "onb.step2": return isFr ? "2. Google Auth" : "2. Google Auth"
+        case "onb.step3": return isFr ? "3. GPU & Python" : "3. GPU & Python"
+        case "onb.step4": return isFr ? "4. Tous les modèles" : "4. All Models"
+        case "onb.step5": return isFr ? "5. Connecteurs" : "5. Connectors"
+        case "onb.next": return isFr ? "Continuer" : "Continue"
+        case "onb.back": return isFr ? "Retour" : "Back"
+        case "onb.finish": return isFr ? "Terminer et ouvrir le tableau de bord" : "Finish & Open Dashboard"
+        case "onb.skip": return isFr ? "Passer pour l’instant" : "Skip for now"
+
+        case "onb.welcome.sub": return isFr
+            ? "Utilise n'importe quel modèle Hugging Face ou Ollama sur GPU Google Colab sans jamais copier de code Python dans un notebook."
+            : "Run any Hugging Face or Ollama model on your Google Colab GPU — zero manual Python or terminal setup."
+        case "onb.how.title": return isFr ? "Ce que KOINO fait automatiquement pour toi :" : "What KOINO automates for you:"
+        case "onb.how.body": return isFr
+            ? "1) Tu connectes ton compte Google via OAuth officiel.\n2) KOINO installe google-colab-cli & colab-mcp et alloue ton GPU choisi.\n3) KOINO déploie llama-server CUDA + Python automatiquement sur la VM Colab.\n4) Tous tes agents (Hermès, Claude Code, ChatGPT, Cursor) parlent à localhost avec arrêt auto à 0,00 u/h."
+            : "1) Sign in once with official Google OAuth.\n2) KOINO installs google-colab-cli & colab-mcp and allocates your chosen GPU.\n3) KOINO configures CUDA llama-server & Python automatically inside Colab.\n4) Your agents (Hermes, Claude Code, ChatGPT, Cursor) connect to localhost with auto-sleep to 0.00/hr."
+
+        case "auth.install": return isFr ? "Installer Colab CLI & MCP" : "Install Colab CLI & MCP"
+        case "auth.signin": return isFr ? "Se connecter avec Google Auth" : "Sign in with Google Auth"
+        case "auth.signout": return isFr ? "Déconnecter" : "Sign out"
+        case "auth.billing": return isFr ? "Créer / recharger un compte Colab" : "Create / Top up Colab Account"
+        case "auth.refresh": return isFr ? "Actualiser l’état" : "Refresh Status"
+        case "auth.explain": return isFr
+            ? "Google impose que chaque utilisateur crée et autorise son propre compte Google. Clique sur « Se connecter avec Google Auth » : KOINO ouvre l’authentification officielle Google et détecte ton solde d’unités automatiquement."
+            : "Google requires each user to sign in with their own Google account. Click 'Sign in with Google Auth' to complete official browser OAuth — KOINO detects your compute balance automatically."
+
+        case "hw.explain": return isFr
+            ? "Aucun code Python requis : choisis ta carte GPU, la mémoire (High-RAM) et la fenêtre de contexte. KOINO génère la configuration llama.cpp et Python optimale avant de démarrer."
+            : "No Python code needed: pick your GPU, system memory (High-RAM), and context window. KOINO builds and uploads the optimal llama.cpp + Python runtime automatically."
+        case "hw.highram": return isFr ? "Mémoire étendue VM (High-RAM Colab Pro)" : "High-RAM VM Shape (Colab Pro)"
+        case "hw.tts": return isFr ? "Activer la voix IA (Qwen3-TTS) dans Python Colab" : "Enable AI Voice Server (Qwen3-TTS) in Colab Python"
+        case "hw.mode.colab": return isFr ? "GPU Google Colab (Cloud)" : "Google Colab GPU (Cloud)"
+        case "hw.mode.mac": return isFr ? "Mon Mac uniquement (Ollama local)" : "This Mac Only (Local Ollama)"
+
+        case "models.search.ph": return isFr
+            ? "Rechercher sur Hugging Face & Ollama ou coller une URL (ex: abliterated, uncensored, qwen3, llama)..."
+            : "Search ALL Hugging Face & Ollama models or paste any URL (e.g. abliterated, uncensored, qwen3)..."
+        case "models.search.btn": return isFr ? "Rechercher" : "Search"
+        case "models.gguf.only": return isFr ? "GGUF uniquement" : "GGUF only"
+        case "models.inspect": return isFr ? "Voir fichiers / quantifications" : "Inspect Files & Quantizations"
+        case "models.use.colab": return isFr ? "Utiliser sur Colab" : "Use on Colab"
+        case "models.pull.ollama": return isFr ? "Télécharger Ollama" : "Pull to Ollama"
+        case "models.dl.mac": return isFr ? "Télécharger Mac" : "Download to Mac"
+        case "models.unrestricted": return isFr
+            ? "Accès 100 % ouvert : tous les dépôts publics ou privés (avec jeton HF) Hugging Face et Ollama sont accessibles sans filtrage, y compris les variantes non censurées / abliterated."
+            : "Unrestricted Hub access: browse and load ALL Hugging Face and Ollama models (including uncensored & abliterated variants, or gated repos with your HF Keychain token)."
+
+        case "conn.explain": return isFr
+            ? "Deux ponts complémentaires : la passerelle OpenAI locale (127.0.0.1:18080/v1) pour Hermès/Cursor/Open WebUI, et MCP (googlecolab/colab-mcp) pour piloter Colab depuis Claude Code, Antigravity ou ChatGPT."
+            : "Two clean bridges: a local OpenAI gateway (127.0.0.1:18080/v1) for Hermes/Cursor/Open WebUI/SDKs, and MCP (googlecolab/colab-mcp) for Claude Code, Antigravity, and ChatGPT."
+        case "conn.copy": return isFr ? "Copier config" : "Copy Config"
+        case "conn.apply": return isFr ? "Configurer en 1 clic" : "Auto-Configure"
+        case "conn.reveal": return isFr ? "Copier la clé API locale" : "Copy Local API Key"
+
+        case "sys.title": return isFr ? "Système & Préférences" : "System & Preferences"
+        case "sys.launchd": return isFr ? "Lancer KOINO labstudio à l’ouverture de session" : "Launch KOINO labstudio at Login"
+        case "sys.lang": return isFr ? "Langue de l’interface" : "Interface Language"
+        case "sys.theme": return isFr ? "Apparence" : "Appearance"
+        case "sys.rerun": return isFr ? "Relancer l’assistant de configuration" : "Re-run Guided Setup Wizard"
+        case "sys.hf": return isFr ? "Jeton Hugging Face (modèles privés / gated)" : "Hugging Face Token (optional, for gated models)"
+        case "sys.save": return isFr ? "Enregistrer dans Trousseau" : "Save to Keychain"
+        default: return key
+        }
+    }
+}

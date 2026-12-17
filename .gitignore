@@ -1,0 +1,18 @@
+# macOS & Editors
+.DS_Store
+*.swp
+*~
+
+# Rust build artifacts
+daemon/target/
+
+# Packaging & temporary build staging (keep dist/brand & dist/screenshots)
+dist/staging/
+dist/*.dmg
+dist/artifacts/
+dist/evidence/
+
+# Runtime logs & local scratch
+*.log
+*.tmp
+*.bak

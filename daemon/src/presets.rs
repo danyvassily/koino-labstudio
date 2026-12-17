@@ -1,0 +1,300 @@
+use crate::config::escape_json;
+use crate::state::array_json;
+
+#[derive(Clone, Debug)]
+pub struct GpuSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub vram_gb: f64,
+    pub supports_high_mem: bool,
+    pub tier: &'static str,
+    pub description_en: &'static str,
+    pub description_fr: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelPreset {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub source: &'static str,
+    pub repo: &'static str,
+    pub filename: &'static str,
+    pub alias: &'static str,
+    pub weight_gb: f64,
+    pub category: &'static str,
+    pub min_vram_gb: f64,
+    pub description_en: &'static str,
+    pub description_fr: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct VramFitResult {
+    pub status: String,
+    pub estimated_vram_gb: f64,
+    pub available_vram_gb: f64,
+    pub message_en: String,
+    pub message_fr: String,
+}
+
+pub fn gpu_specs() -> &'static [GpuSpec] {
+    &[
+        GpuSpec {
+            id: "CPU",
+            label: "CPU Standard",
+            vram_gb: 0.0,
+            supports_high_mem: true,
+            tier: "Free / Low Cost",
+            description_en: "Zero GPU cost — suitable for 1B–4B quantized models or Python automation scripts.",
+            description_fr: "Aucun coût GPU — adapté aux petits modèles 1B–4B ou scripts Python.",
+        },
+        GpuSpec {
+            id: "T4",
+            label: "NVIDIA T4 · 16 GB",
+            vram_gb: 15.0,
+            supports_high_mem: true,
+            tier: "Economical",
+            description_en: "Best compute-unit value (~1.3 u/h). Ideal for 7B–14B quantized GGUF models.",
+            description_fr: "Meilleur rapport unités/perf (~1,3 u/h). Idéal pour modèles 7B–14B GGUF.",
+        },
+        GpuSpec {
+            id: "L4",
+            label: "NVIDIA L4 · 24 GB",
+            vram_gb: 22.5,
+            supports_high_mem: false,
+            tier: "Balanced",
+            description_en: "Fast Ada Lovelace architecture. Smooth 14B Q6_K or 24B–32B Q4 with large context.",
+            description_fr: "Architecture rapide 24 Go. Parfait pour 14B Q6_K ou 24B–32B Q4 long contexte.",
+        },
+        GpuSpec {
+            id: "G4",
+            label: "NVIDIA G4 · 24 GB",
+            vram_gb: 22.5,
+            supports_high_mem: false,
+            tier: "Balanced",
+            description_en: "24 GB Colab Pro compute GPU for mid-to-large quantized models.",
+            description_fr: "GPU 24 Go Colab Pro adapté aux modèles quantifiés intermédiaires.",
+        },
+        GpuSpec {
+            id: "A100",
+            label: "NVIDIA A100 · 40 GB",
+            vram_gb: 39.0,
+            supports_high_mem: true,
+            tier: "High Performance",
+            description_en: "40 GB HBM2 VRAM. Runs 32B–70B quantized models and 128K context effortlessly.",
+            description_fr: "40 Go HBM2 ultra rapide. Fait tourner 32B–70B et contexte 128K sans compromis.",
+        },
+        GpuSpec {
+            id: "H100",
+            label: "NVIDIA H100 · 80 GB",
+            vram_gb: 78.0,
+            supports_high_mem: true,
+            tier: "Maximum",
+            description_en: "Flagship 80 GB Hopper GPU for massive 70B+ Q6/Q8 models and concurrent voice+text.",
+            description_fr: "GPU 80 Go maximal pour grands modèles 70B+ haute précision et voix+texte.",
+        },
+    ]
+}
+
+pub fn model_presets() -> &'static [ModelPreset] {
+    &[
+        ModelPreset {
+            id: "qwen3-14b-iq4",
+            display_name: "Qwen3-14B (IQ4_XS)",
+            source: "huggingface",
+            repo: "unsloth/Qwen3-14B-GGUF",
+            filename: "Qwen3-14B-IQ4_XS.gguf",
+            alias: "qwen3-14b",
+            weight_gb: 8.2,
+            category: "General · FR/EN",
+            min_vram_gb: 12.0,
+            description_en: "Strong multilingual reasoning & tool calling for 16 GB T4.",
+            description_fr: "Raisonnement multilingue FR/EN et appels d'outils optimal sur T4 16 Go.",
+        },
+        ModelPreset {
+            id: "qwen3-8b-q4",
+            display_name: "Qwen3-8B (UD-Q4_K_XL)",
+            source: "huggingface",
+            repo: "unsloth/Qwen3-8B-GGUF",
+            filename: "Qwen3-8B-UD-Q4_K_XL.gguf",
+            alias: "qwen3-8b",
+            weight_gb: 5.1,
+            category: "Fast · Agent",
+            min_vram_gb: 8.0,
+            description_en: "Very fast responses on T4 with plenty of headroom for 64K context + TTS.",
+            description_fr: "Réponses rapides sur T4 avec large marge pour contexte 64K et voix TTS.",
+        },
+        ModelPreset {
+            id: "qwen3-4b-q4",
+            display_name: "Qwen3-4B (Q4_K_M)",
+            source: "huggingface",
+            repo: "Qwen/Qwen3-4B-GGUF",
+            filename: "Qwen3-4B-Q4_K_M.gguf",
+            alias: "qwen3-4b",
+            weight_gb: 2.6,
+            category: "Light · CPU/T4",
+            min_vram_gb: 4.0,
+            description_en: "Ultra-lightweight model that also runs comfortably on CPU or modest laptops.",
+            description_fr: "Modèle très léger compatible T4, CPU Colab et Mac 8–16 Go.",
+        },
+        ModelPreset {
+            id: "qwen3-14b-abliterated",
+            display_name: "Qwen3-14B Abliterated (Q4_K_M)",
+            source: "huggingface",
+            repo: "huihui-ai/Qwen3-14B-abliterated",
+            filename: "auto",
+            alias: "qwen3-14b-abliterated",
+            weight_gb: 8.9,
+            category: "Uncensored · Open",
+            min_vram_gb: 13.0,
+            description_en: "Orthogonalized open-weight research variant; auto-selects GGUF or search any repo.",
+            description_fr: "Variante ouverte abliterated/non censurée (recherche libre Hugging Face incluse).",
+        },
+        ModelPreset {
+            id: "qwen3-32b-q4",
+            display_name: "Qwen3-32B (IQ4_XS)",
+            source: "huggingface",
+            repo: "unsloth/Qwen3-32B-GGUF",
+            filename: "Qwen3-32B-IQ4_XS.gguf",
+            alias: "qwen3-32b",
+            weight_gb: 17.8,
+            category: "Flagship · L4/A100",
+            min_vram_gb: 22.0,
+            description_en: "Desktop-class frontier coding and synthesis model for L4 (24 GB) or A100.",
+            description_fr: "Modèle massif pour code complexe et synthèse avancée sur L4 24 Go ou A100.",
+        },
+        ModelPreset {
+            id: "qwen25-coder-14b",
+            display_name: "Qwen2.5-Coder-14B (Q4_K_M)",
+            source: "huggingface",
+            repo: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+            filename: "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+            alias: "qwen25-coder-14b",
+            weight_gb: 9.0,
+            category: "Coding · T4/L4",
+            min_vram_gb: 12.0,
+            description_en: "Dedicated code generation specialist for Claude Code / Cursor / Hermes.",
+            description_fr: "Spécialisé développement logiciel pour Cursor, Hermès ou agents de code.",
+        },
+    ]
+}
+
+pub fn lookup_gpu(id: &str) -> &'static GpuSpec {
+    gpu_specs()
+        .iter()
+        .find(|g| g.id.eq_ignore_ascii_case(id))
+        .unwrap_or(&gpu_specs()[1])
+}
+
+pub fn evaluate_vram_fit(
+    gpu_id: &str,
+    model_vram_gb: f64,
+    context_length: u32,
+    enable_tts: bool,
+) -> VramFitResult {
+    let spec = lookup_gpu(gpu_id);
+    // Estimate KV cache + CUDA workspace overhead (with q4_0 KV quantization above 32K)
+    let kv_gb = if spec.vram_gb > 0.0 && context_length >= 32768 {
+        (context_length as f64 / 32768.0) * 1.15
+    } else {
+        (context_length as f64 / 16384.0) * 0.85
+    };
+    let tts_gb = if enable_tts { 2.4 } else { 0.0 };
+    let est = ((model_vram_gb.max(1.0) + kv_gb + tts_gb + 0.9) * 10.0).round() / 10.0;
+
+    if spec.id == "CPU" {
+        return VramFitResult {
+            status: if model_vram_gb <= 4.5 { "ok".into() } else { "tight".into() },
+            estimated_vram_gb: est,
+            available_vram_gb: 0.0,
+            message_en: if model_vram_gb <= 4.5 {
+                "CPU runtime works cleanly for lightweight <=4B GGUF models (~3-8 tok/s).".into()
+            } else {
+                "Model >4.5 GB will be slow on CPU; select T4 (16 GB) for fast CUDA inference.".into()
+            },
+            message_fr: if model_vram_gb <= 4.5 {
+                "Mode CPU compatible avec les modèles légers <=4 Go (~3–8 tok/s).".into()
+            } else {
+                "Modèle >4,5 Go très lent sur CPU ; choisis un GPU T4 (16 Go) pour l'accélération CUDA.".into()
+            },
+        };
+    }
+
+    let ratio = est / spec.vram_gb.max(1.0);
+    if est > spec.vram_gb {
+        VramFitResult {
+            status: "overflow".into(),
+            estimated_vram_gb: est,
+            available_vram_gb: spec.vram_gb,
+            message_en: format!(
+                "Estimated {est:.1} GB exceeds {} VRAM ({:.1} GB). Upgrade GPU (L4/A100), reduce context, or disable TTS.",
+                spec.id, spec.vram_gb
+            ),
+            message_fr: format!(
+                "Estimation {est:.1} Go supérieure à la VRAM {} ({:.1} Go). Passe sur L4/A100, réduis le contexte ou coupe la voix.",
+                spec.id, spec.vram_gb
+            ),
+        }
+    } else if ratio >= 0.88 {
+        VramFitResult {
+            status: "tight".into(),
+            estimated_vram_gb: est,
+            available_vram_gb: spec.vram_gb,
+            message_en: format!(
+                "Tight VRAM margin ({est:.1} / {:.1} GB). KOINO enables Q4 KV-cache automatically to prevent OOM.",
+                spec.vram_gb
+            ),
+            message_fr: format!(
+                "Marge VRAM serrée ({est:.1} / {:.1} Go). KOINO active automatiquement le cache KV Q4.",
+                spec.vram_gb
+            ),
+        }
+    } else {
+        VramFitResult {
+            status: "ok".into(),
+            estimated_vram_gb: est,
+            available_vram_gb: spec.vram_gb,
+            message_en: format!(
+                "Optimal fit ({est:.1} / {:.1} GB VRAM on {}). Comfortable headroom.",
+                spec.vram_gb, spec.id
+            ),
+            message_fr: format!(
+                "Compatibilité optimale ({est:.1} / {:.1} Go VRAM sur {}). Marge confortable.",
+                spec.vram_gb, spec.id
+            ),
+        }
+    }
+}
+
+pub fn gpus_json() -> String {
+    array_json(gpu_specs(), |g| {
+        format!(
+            "{{\"id\":\"{}\",\"label\":\"{}\",\"vram_gb\":{:.1},\"supports_high_mem\":{},\"tier\":\"{}\",\"description_en\":\"{}\",\"description_fr\":\"{}\"}}",
+            escape_json(g.id),
+            escape_json(g.label),
+            g.vram_gb,
+            g.supports_high_mem,
+            escape_json(g.tier),
+            escape_json(g.description_en),
+            escape_json(g.description_fr),
+        )
+    })
+}
+
+pub fn presets_json() -> String {
+    array_json(model_presets(), |m| {
+        format!(
+            "{{\"id\":\"{}\",\"display_name\":\"{}\",\"source\":\"{}\",\"repo\":\"{}\",\"filename\":\"{}\",\"alias\":\"{}\",\"weight_gb\":{:.1},\"category\":\"{}\",\"min_vram_gb\":{:.1},\"description_en\":\"{}\",\"description_fr\":\"{}\"}}",
+            escape_json(m.id),
+            escape_json(m.display_name),
+            escape_json(m.source),
+            escape_json(m.repo),
+            escape_json(m.filename),
+            escape_json(m.alias),
+            m.weight_gb,
+            escape_json(m.category),
+            m.min_vram_gb,
+            escape_json(m.description_en),
+            escape_json(m.description_fr),
+        )
+    })
+}
