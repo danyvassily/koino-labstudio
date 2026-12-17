@@ -69,7 +69,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.4.1",
+          "version": "1.4.2",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -169,7 +169,7 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.4.1",
+        guard decoded.version == "1.4.2",
               decoded.config.useDriveCache,
               decoded.prerequisites.sshKeyReady,
               decoded.prerequisites.secretVaultReady,

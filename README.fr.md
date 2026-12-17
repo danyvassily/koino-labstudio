@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-blue.svg" alt="Licence MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.4.1-8b7cff" alt="Version 1.4.1" />
+  <img src="https://img.shields.io/badge/Version-1.4.2-8b7cff" alt="Version 1.4.2" />
   <img src="https://img.shields.io/badge/Plateforme-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.md"><strong>🇬🇧 Read English documentation (README.md)</strong></a>
 </p>
@@ -159,7 +159,7 @@ En complément de `colab-mcp`, le binaire `koino-labstudio-daemon` intègre un *
 
 ```bash
 ./scripts/run_tests.sh     # Tests Rust + Python + Swift 6 + Smoke MCP/CLI + Audit zéro-secret
-./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.4.1-arm64.dmg
+./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.4.2-arm64.dmg
 ```
 
 ### Prochaines pistes d’amélioration (`v1.4+`)

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.4.1-8b7cff" alt="Version 1.4.1" />
+  <img src="https://img.shields.io/badge/Version-1.4.2-8b7cff" alt="Version 1.4.2" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
@@ -174,7 +174,7 @@ Run the full 5-stage local test suite (Rust daemon unit/integration tests, Pytho
 
 ```bash
 ./scripts/run_tests.sh     # Rust + Python + Swift 6 + MCP/CLI E2E smoke + hygiene scan
-./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.4.1-arm64.dmg
+./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.4.2-arm64.dmg
 ```
 
 ### Ideas to Improve KOINO labstudio Next (`v1.4+`)
