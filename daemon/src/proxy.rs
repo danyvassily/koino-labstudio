@@ -116,14 +116,23 @@ pub fn spawn_proxy_listener(state: Arc<SharedState>, kind: ProxyKind) -> std::io
 
 fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind) {
     let _ = client.set_read_timeout(Some(Duration::from_millis(350)));
-    let mut initial_buf = [0u8; 8192];
-    let initial_len = match client.read(&mut initial_buf) {
-        Ok(n) => n,
-        Err(_) => 0,
-    };
+    let mut initial_buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    while initial_buf.len() < 16_384 {
+        match client.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                initial_buf.extend_from_slice(&tmp[..n]);
+                if find_header_end(&initial_buf).is_some() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
     let _ = client.set_read_timeout(None);
 
-    let (intent, endpoint, client_name) = extract_request_meta(&initial_buf[..initial_len]);
+    let (intent, endpoint, client_name) = extract_request_meta(&initial_buf);
     let channel = match kind {
         ProxyKind::Llm => "text",
         ProxyKind::Tts => "voice",
@@ -145,12 +154,12 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     let session_key = state.inner.lock().expect("state").colab_session_key.clone();
     let forward_buf = if cfg.execution_mode != "mac_local" {
         if let Some(ref sk) = session_key {
-            rewrite_upstream_auth(&initial_buf[..initial_len], sk)
+            rewrite_upstream_auth(&initial_buf, sk)
         } else {
-            initial_buf[..initial_len].to_vec()
+            initial_buf
         }
     } else {
-        initial_buf[..initial_len].to_vec()
+        initial_buf
     };
 
     match TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
@@ -194,7 +203,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     }
 }
 
-fn rewrite_upstream_auth(raw: &[u8], session_key: &str) -> Vec<u8> {
+pub(crate) fn rewrite_upstream_auth(raw: &[u8], session_key: &str) -> Vec<u8> {
     let Some(hdr_end) = find_header_end(raw) else {
         return raw.to_vec();
     };

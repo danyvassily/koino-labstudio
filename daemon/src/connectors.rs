@@ -1,6 +1,6 @@
 use crate::colab_runtime::{augmented_path, find_binary};
 use crate::config::{AppConfig, home_dir, mask_key_preview};
-use crate::state::{ConnectorInfo, SharedState};
+use crate::state::{ConnectorInfo, PrerequisiteStatus, SharedState};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -8,29 +8,23 @@ use std::sync::Arc;
 
 pub fn refresh_connectors(state: &Arc<SharedState>) -> Vec<ConnectorInfo> {
     let cfg = state.config.read().expect("config").clone();
-    let list = build_connectors(&cfg, &state.gateway_key);
+    let prereqs = state.inner.lock().expect("state").prerequisites.clone();
+    let list = build_connectors(&cfg, &state.gateway_key, &prereqs);
     state.inner.lock().expect("state").connectors = list.clone();
     list
 }
 
-pub fn build_connectors(cfg: &AppConfig, gateway_key: &str) -> Vec<ConnectorInfo> {
+pub fn build_connectors(cfg: &AppConfig, gateway_key: &str, prereqs: &PrerequisiteStatus) -> Vec<ConnectorInfo> {
     let key_preview = mask_key_preview(gateway_key);
+    let port_pattern = format!("127.0.0.1:{}", cfg.llm_listen_port);
     let hermes_cfg_path = home_dir().join(".hermes/config.yaml");
     let hermes_installed = hermes_cfg_path.exists() || find_binary("hermes").is_some();
     let hermes_configured = fs::read_to_string(&hermes_cfg_path)
-        .map(|s| s.contains("127.0.0.1:18080") || s.contains("koino-colab"))
+        .map(|s| s.contains(&port_pattern) || s.contains("127.0.0.1:18080") || s.contains("koino-colab"))
         .unwrap_or(false);
 
-    let claude_bin = find_binary("claude");
-    let claude_mcp_ready = claude_bin.as_ref().is_some_and(|bin| {
-        Command::new(bin)
-            .env("PATH", augmented_path())
-            .args(["mcp", "list"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("colab-mcp"))
-            .unwrap_or(false)
-    });
+    let claude_installed = prereqs.claude_installed;
+    let claude_mcp_ready = prereqs.claude_mcp_ready;
 
     let mcp_url = cfg.remote_mcp_url.clone().unwrap_or_default();
     let chatgpt_ready = mcp_url.starts_with("https://");
@@ -103,7 +97,7 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str) -> Vec<ConnectorInfo
             ready: claude_mcp_ready,
             status_label: if claude_mcp_ready {
                 "MCP Connected".to_string()
-            } else if claude_bin.is_some() {
+            } else if claude_installed {
                 "CLI detected".to_string()
             } else {
                 "CLI not installed".to_string()
@@ -115,14 +109,14 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str) -> Vec<ConnectorInfo
                 "claude mcp add colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp\n# Optional OpenAI endpoint: http://127.0.0.1:{}/v1",
                 cfg.llm_listen_port
             ),
-            can_auto_configure: claude_bin.is_some(),
+            can_auto_configure: claude_installed,
         },
         ConnectorInfo {
             id: "antigravity".to_string(),
             name: "Antigravity / Gemini CLI / Windsurf".to_string(),
             kind: "mcp_local".to_string(),
-            ready: find_binary("colab-mcp").is_some(),
-            status_label: if find_binary("colab-mcp").is_some() {
+            ready: prereqs.colab_mcp_installed,
+            status_label: if prereqs.colab_mcp_installed {
                 "MCP Binary Ready".to_string()
             } else {
                 "Install Tools".to_string()
@@ -154,7 +148,7 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str) -> Vec<ConnectorInfo
             endpoint: if chatgpt_ready { mcp_url } else { "https://<your-tunnel>/mcp".to_string() },
             summary_en: "ChatGPT cloud connectors require a public HTTPS MCP endpoint (such as Cloudflare Tunnel or ngrok) — never bare localhost.".to_string(),
             summary_fr: "ChatGPT cloud exige une URL MCP HTTPS distante (ex. tunnel sécurisé Cloudflare) — jamais 127.0.0.1 en direct.".to_string(),
-            snippet: "cloudflared tunnel --url http://127.0.0.1:18080".to_string(),
+            snippet: format!("cloudflared tunnel --url http://127.0.0.1:{}", cfg.llm_listen_port),
             can_auto_configure: false,
         },
     ]

@@ -12,6 +12,10 @@ dist/*.dmg
 dist/artifacts/
 dist/evidence/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Runtime logs & local scratch
 *.log
 *.tmp

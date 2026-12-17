@@ -400,8 +400,12 @@ pub fn search_catalog(
     }
 
     // 2. Installed Local Ollama models + Live Ollama.com registry search (when querying)
+    let q_low = query.to_ascii_lowercase();
     if source_filter == "all" || source_filter == "Ollama" {
         for om in &ollama.models {
+            if !q_low.is_empty() && !om.name.to_ascii_lowercase().contains(&q_low) {
+                continue;
+            }
             items.push(CatalogItem {
                 id: om.name.clone(),
                 display_name: om.name.clone(),
@@ -454,19 +458,9 @@ pub fn search_catalog(
         }
     }
 
-    let q_low = query.to_ascii_lowercase();
     let filtered: Vec<CatalogItem> = items
         .into_iter()
-        .filter(|it| {
-            let src_ok = source_filter == "all" || it.source.eq_ignore_ascii_case(source_filter);
-            if !src_ok {
-                return false;
-            }
-            if q_low.is_empty() || it.source == "Hugging Face" || it.source == "Ollama" {
-                return true;
-            }
-            it.id.to_ascii_lowercase().contains(&q_low) || it.display_name.to_ascii_lowercase().contains(&q_low)
-        })
+        .filter(|it| source_filter == "all" || it.source.eq_ignore_ascii_case(source_filter))
         .collect();
 
     let json = array_json(&filtered, |it| {
@@ -586,21 +580,46 @@ fn fetch_ollama_registry_search(query: &str) -> Result<Vec<CatalogItem>, String>
     let encoded = percent_encode(query);
     let url = format!("https://ollama.com/search?q={encoded}");
     let html = curl_get(&url, false)?;
+    Ok(parse_ollama_search_html(&html))
+}
+
+pub fn parse_ollama_search_html(html: &str) -> Vec<CatalogItem> {
+    const IGNORED_TOP: &[&str] = &[
+        "blog", "pricing", "public", "download", "privacy", "terms", "contact-sales",
+        "signin", "signup", "search", "models", "settings", "static", "library", "api", "assets",
+    ];
     let mut out = Vec::new();
-    let mut seen = Vec::new();
-    for seg in html.split("href=\"/library/") {
+    let mut seen: Vec<String> = Vec::new();
+
+    for seg in html.split("href=\"/") {
         let Some(end) = seg.find('"') else {
             continue;
         };
-        let slug = seg[..end].trim().trim_matches('/');
-        if slug.is_empty() || slug.contains('/') || slug.contains('?') || seen.iter().any(|s| s == slug) {
+        let raw = seg[..end].split('?').next().unwrap_or("").trim_matches('/');
+        if raw.is_empty() || raw.contains('.') {
             continue;
         }
-        seen.push(slug.to_string());
+        let parts: Vec<&str> = raw.split('/').collect();
+        let slug = match parts.as_slice() {
+            ["library", model] if !model.is_empty() => (*model).to_string(),
+            [owner, model] if !owner.is_empty() && !model.is_empty() && !IGNORED_TOP.contains(owner) => {
+                format!("{owner}/{model}")
+            }
+            _ => continue,
+        };
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(&slug)) {
+            continue;
+        }
+        seen.push(slug.clone());
+        let is_community = slug.contains('/');
         out.push(CatalogItem {
-            id: slug.to_string(),
-            display_name: slug.to_string(),
-            author: "ollama.com/library".to_string(),
+            id: slug.clone(),
+            display_name: slug.clone(),
+            author: if is_community {
+                slug.split('/').next().unwrap_or("ollama.com").to_string()
+            } else {
+                "ollama.com/library".to_string()
+            },
             source: "Ollama".to_string(),
             usage: "text".to_string(),
             formats: vec!["Ollama Registry".to_string()],
@@ -611,13 +630,13 @@ fn fetch_ollama_registry_search(query: &str) -> Result<Vec<CatalogItem>, String>
             estimated_bytes: 0,
             default_file: format!("{slug}:latest"),
             local_state: "not_installed".to_string(),
-            description: format!("Ollama registry model — pull with `ollama pull {slug}` or run on Mac."),
+            description: format!("Ollama registry — pull `{slug}` on Mac or inspect HF/GGUF for Colab."),
         });
-        if out.len() >= 15 {
+        if out.len() >= 20 {
             break;
         }
     }
-    Ok(out)
+    out
 }
 
 pub fn inspect_hf_repo(raw_repo: &str) -> Result<String, String> {

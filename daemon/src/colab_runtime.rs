@@ -46,17 +46,50 @@ pub fn augmented_path() -> String {
     )
 }
 
+/// Checks if Google Colab OAuth credentials exist locally without triggering an interactive browser OAuth flow.
+pub fn has_colab_oauth_token() -> bool {
+    let keychain_ok = Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", "google-colab-cli", "-a", "oauth_token"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if keychain_ok {
+        return true;
+    }
+    home_dir().join(".config/colab-cli/token.json").exists()
+}
+
+pub fn is_launchd_autostart_installed() -> bool {
+    home_dir()
+        .join("Library/LaunchAgents")
+        .join(format!("{LAUNCHD_AGENT_LABEL}.plist"))
+        .exists()
+}
+
 pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
     let uv = find_binary("uv").is_some();
     let colab_bin = find_binary("colab");
     let colab_mcp = find_binary("colab-mcp").is_some();
     let ssh = find_binary("ssh").is_some();
     let ollama = inspect_ollama_runtime();
-    let claude = find_binary("claude").is_some();
+    let claude_bin = find_binary("claude");
     let hf_tok = has_keychain_secret("hf_token");
+    let launchd_installed = is_launchd_autostart_installed();
+
+    let claude_mcp_ready = claude_bin.as_ref().is_some_and(|bin| {
+        Command::new(bin)
+            .env("PATH", augmented_path())
+            .args(["mcp", "list"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("colab-mcp"))
+            .unwrap_or(false)
+    });
 
     let mut colab_cli_version = String::new();
-    let mut google_authenticated = false;
+    let mut google_authenticated = has_colab_oauth_token();
     let no_colab = state.no_colab.load(Ordering::Relaxed);
 
     if let Some(ref bin) = colab_bin {
@@ -68,30 +101,25 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
         {
             colab_cli_version = String::from_utf8_lossy(&ver.stdout).trim().to_string();
         }
-        // Check local OAuth token cache or non-interactive colab usage check (read-only, zero GPU)
-        let cfg_dir = home_dir().join(".config/colab-cli");
-        let has_cached_oauth = cfg_dir.exists()
-            && fs::read_dir(&cfg_dir)
-                .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().contains("token") || e.file_name().to_string_lossy().contains("auth")))
-                .unwrap_or(false);
 
-        if no_colab {
-            google_authenticated = has_cached_oauth;
-        } else if let Ok(usage) = Command::new(bin)
-            .env("PATH", augmented_path())
-            .arg("usage")
-            .output()
-        {
-            let txt = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&usage.stdout),
-                String::from_utf8_lossy(&usage.stderr)
-            );
-            if usage.status.success() && txt.contains("Current balance") {
-                google_authenticated = true;
-                parse_colab_usage(&txt, state);
-            } else {
-                google_authenticated = has_cached_oauth && !txt.to_ascii_lowercase().contains("login");
+        // Only query `colab usage` when an OAuth token is already stored so we never spawn an unsolicited browser OAuth popup!
+        if !no_colab && google_authenticated {
+            if let Ok(usage) = Command::new(bin)
+                .env("PATH", augmented_path())
+                .arg("usage")
+                .output()
+            {
+                let txt = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&usage.stdout),
+                    String::from_utf8_lossy(&usage.stderr)
+                );
+                if usage.status.success() && txt.contains("Current balance") {
+                    google_authenticated = true;
+                    parse_colab_usage(&txt, state);
+                } else if txt.to_ascii_lowercase().contains("login") || txt.to_ascii_lowercase().contains("unauthorized") {
+                    google_authenticated = false;
+                }
             }
         }
     }
@@ -103,13 +131,16 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
         ssh_installed: ssh,
         ollama_installed: ollama.installed,
         ollama_running: ollama.running,
-        claude_installed: claude,
+        claude_installed: claude_bin.is_some(),
+        claude_mcp_ready,
         google_authenticated,
         hf_token_present: hf_tok,
         colab_cli_version,
     };
 
-    state.inner.lock().expect("state").prerequisites = status.clone();
+    let mut g = state.inner.lock().expect("state");
+    g.prerequisites = status.clone();
+    g.launchd_autostart = launchd_installed;
     status
 }
 
@@ -185,8 +216,7 @@ pub fn install_colab_tools_async(state: Arc<SharedState>) -> String {
             match cli_out {
                 Ok(o) if o.status.success() => update_step(&state, &tid, "cli", "done", "Installed"),
                 Ok(o) => {
-                    let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    fail_task(&state, &tid, "cli", &msg);
+                    fail_task(&state, &tid, "cli", &String::from_utf8_lossy(&o.stderr).trim());
                     return;
                 }
                 Err(e) => {
@@ -203,8 +233,7 @@ pub fn install_colab_tools_async(state: Arc<SharedState>) -> String {
             match mcp_out {
                 Ok(o) if o.status.success() => update_step(&state, &tid, "mcp", "done", "Installed"),
                 Ok(o) => {
-                    let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    fail_task(&state, &tid, "mcp", &msg);
+                    fail_task(&state, &tid, "mcp", &String::from_utf8_lossy(&o.stderr).trim());
                     return;
                 }
                 Err(e) => {
@@ -297,6 +326,11 @@ pub fn google_logout(state: &Arc<SharedState>) -> Result<String, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    {
+        let mut g = state.inner.lock().expect("state");
+        g.balance = None;
+        g.usage_rate = None;
+    }
     inspect_prerequisites(state);
     state.push_log("Signed out of Google Colab OAuth session.");
     Ok(state.to_status_json())
@@ -306,6 +340,57 @@ pub fn open_colab_billing() {
     let _ = Command::new("/usr/bin/open")
         .arg("https://colab.research.google.com/signup")
         .spawn();
+}
+
+/// Ensures a dedicated 0600 Ed25519 SSH key pair exists inside KOINO's data directory so users on fresh Macs
+/// without `~/.ssh/id_ed25519` can still bridge WebSocket SSH tunnels into Colab without setup.
+fn ensure_koino_ssh_key(data_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let ssh_dir = data_dir.join("ssh");
+    fs::create_dir_all(&ssh_dir).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
+    let priv_key = ssh_dir.join("koino_ed25519");
+    let pub_key = ssh_dir.join("koino_ed25519.pub");
+
+    if priv_key.exists() && pub_key.exists() {
+        let _ = fs::set_permissions(&priv_key, fs::Permissions::from_mode(0o600));
+        return Ok((priv_key, pub_key));
+    }
+    let _ = fs::remove_file(&priv_key);
+    let _ = fs::remove_file(&pub_key);
+    let out = Command::new("/usr/bin/ssh-keygen")
+        .args([
+            "-t", "ed25519",
+            "-N", "",
+            "-C", "koino-labstudio",
+            "-f", priv_key.to_str().unwrap_or(""),
+        ])
+        .output()
+        .map_err(|e| format!("ssh-keygen failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Failed generating KOINO SSH key: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let _ = fs::set_permissions(&priv_key, fs::Permissions::from_mode(0o600));
+    Ok((priv_key, pub_key))
+}
+
+fn rollback_colab_session_on_failure(colab_bin: &Path, session_name: &str, state: &Arc<SharedState>, failed_step: &str, err: &str) {
+    let _ = Command::new(colab_bin)
+        .env("PATH", augmented_path())
+        .args(["stop", "-s", session_name])
+        .output();
+    fail_task(state, &format!("boot-{session_name}"), failed_step, err);
+    let mut g = state.inner.lock().expect("state");
+    g.state = ServerState::Error;
+    g.active_sessions = 0;
+    g.gpu_active = None;
+    g.cost_status = "0.00".to_string();
+    g.session_name = None;
+    g.last_error = Some(err.to_string());
+    drop(g);
+    state.push_log(&format!("Boot failed ({err}) — released session {session_name} back to 0.00 u/h."));
 }
 
 pub fn start_runtime(state: Arc<SharedState>) {
@@ -353,8 +438,32 @@ pub fn start_runtime(state: Arc<SharedState>) {
 
     let session_name = format!("koino-{}", random_hex_token(3));
     let session_key = random_hex_token(24);
-    state.inner.lock().expect("state").colab_session_key = Some(session_key.clone());
-    state.inner.lock().expect("state").session_name = Some(session_name.clone());
+    let boot_task_id = format!("boot-{session_name}");
+    let now = unix_now();
+    {
+        let mut g = state.inner.lock().expect("state");
+        g.colab_session_key = Some(session_key.clone());
+        g.session_name = Some(session_name.clone());
+    }
+    state.upsert_task(TaskRecord {
+        id: boot_task_id.clone(),
+        kind: "runtime_boot".to_string(),
+        title: format!("Boot {} · {}", cfg.gpu_type, cfg.model_alias),
+        target: session_name.clone(),
+        status: "running".to_string(),
+        steps: vec![
+            TaskStep { id: "alloc".into(), title: "Allocate Colab VM".into(), status: "active".into(), detail: cfg.gpu_type.clone(), timestamp: Some(format_hms(now)) },
+            TaskStep { id: "upload".into(), title: "Upload Python bootstrap".into(), status: "pending".into(), detail: "Waiting".into(), timestamp: None },
+            TaskStep { id: "model".into(), title: "Deploy CUDA & model".into(), status: "pending".into(), detail: "Waiting".into(), timestamp: None },
+            TaskStep { id: "tunnel".into(), title: "Open SSH tunnel".into(), status: "pending".into(), detail: "Waiting".into(), timestamp: None },
+        ],
+        bytes_done: None,
+        bytes_total: None,
+        indeterminate: true,
+        started_at: now,
+        updated_at: now,
+        error_cause: None,
+    });
 
     state.push_log(&format!(
         "Allocating Google Colab runtime ({}{}) -> session {}...",
@@ -372,34 +481,33 @@ pub fn start_runtime(state: Arc<SharedState>) {
         new_args.push("--high-mem".to_string());
     }
 
-    let new_res = Command::new(&colab)
-        .env("PATH", augmented_path())
-        .args(&new_args)
-        .output();
-    match new_res {
-        Ok(o) if o.status.success() => {}
+    match Command::new(&colab).env("PATH", augmented_path()).args(&new_args).output() {
+        Ok(o) if o.status.success() => update_step(&state, &boot_task_id, "alloc", "done", "Allocated"),
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let msg = if err.is_empty() { "Failed creating Colab session".into() } else { err };
+            fail_task(&state, &boot_task_id, "alloc", &msg);
             let mut g = state.inner.lock().expect("state");
             g.state = ServerState::Error;
-            g.last_error = Some(if err.is_empty() { "Failed creating Colab session".into() } else { err });
+            g.last_error = Some(msg);
             return;
         }
         Err(e) => {
+            let msg = e.to_string();
+            fail_task(&state, &boot_task_id, "alloc", &msg);
             let mut g = state.inner.lock().expect("state");
             g.state = ServerState::Error;
-            g.last_error = Some(e.to_string());
+            g.last_error = Some(msg);
             return;
         }
     }
 
-    // Write temporary local bootstrap files (0600) to upload cleanly via `colab upload`
+    update_step(&state, &boot_task_id, "upload", "active", "Uploading scripts");
     let stage = state.data_dir.join("runtime-upload");
     let _ = fs::create_dir_all(&stage);
     let server_py = stage.join("koino_colab_server.py");
     let tts_py = stage.join("koino_tts_server.py");
     let key_file = stage.join("koino-session.key");
-    let runner_py = stage.join("launch.py");
 
     let _ = fs::write(&server_py, COLAB_SERVER_PY);
     let _ = fs::write(&tts_py, COLAB_TTS_PY);
@@ -407,6 +515,31 @@ pub fn start_runtime(state: Arc<SharedState>) {
         let _ = kf.write_all(session_key.as_bytes());
         let _ = fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600));
     }
+
+    let uploads = [
+        (key_file.as_path(), "/content/koino-session.key"),
+        (server_py.as_path(), "/content/koino_colab_server.py"),
+        (tts_py.as_path(), "/content/koino_tts_server.py"),
+    ];
+    for (local, remote) in uploads {
+        let up = Command::new(&colab)
+            .env("PATH", augmented_path())
+            .args(["upload", "-s", &session_name, local.to_str().unwrap_or(""), remote])
+            .output();
+        if let Ok(o) = up
+            && !o.status.success()
+        {
+            let _ = fs::remove_file(&key_file);
+            let err = format!("Upload failed: {}", String::from_utf8_lossy(&o.stderr).trim());
+            rollback_colab_session_on_failure(&colab, &session_name, &state, "upload", &err);
+            return;
+        }
+    }
+    let _ = fs::remove_file(&key_file);
+    update_step(&state, &boot_task_id, "upload", "done", "Uploaded");
+
+    update_step(&state, &boot_task_id, "model", "active", "Installing CUDA & GGUF");
+    state.push_log("Deploying llama-server + Python environment inside Colab VM...");
 
     let hf_tok = read_keychain_secret("hf_token").unwrap_or_default();
     let launch_script = format!(
@@ -436,39 +569,8 @@ pub fn start_runtime(state: Arc<SharedState>) {
             format!("  'HF_TOKEN': {:?},\n", hf_tok)
         }
     );
-    let _ = fs::write(&runner_py, &launch_script);
 
-    let uploads = [
-        (key_file.as_path(), "/content/koino-session.key"),
-        (server_py.as_path(), "/content/koino_colab_server.py"),
-        (tts_py.as_path(), "/content/koino_tts_server.py"),
-        (runner_py.as_path(), "/content/koino_launch.py"),
-    ];
-    for (local, remote) in uploads {
-        let up = Command::new(&colab)
-            .env("PATH", augmented_path())
-            .args(["upload", "-s", &session_name, local.to_str().unwrap_or(""), remote])
-            .output();
-        if let Ok(o) = up
-            && !o.status.success()
-        {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            let mut g = state.inner.lock().expect("state");
-            g.state = ServerState::Error;
-            g.last_error = Some(format!("Upload to Colab failed: {err}"));
-            return;
-        }
-    }
-    let _ = fs::remove_file(&runner_py);
-
-    state.push_log("Deploying llama-server + Python environment inside Colab VM...");
-    let exec_res = Command::new(&colab)
-        .env("PATH", augmented_path())
-        .args(["exec", "-s", &session_name, "-f", server_py.to_str().unwrap_or("")]) // initial bootstrap via exec with runner removed above: use colab exec stdin
-        .output();
-    drop(exec_res);
-
-    // Execute launcher cleanly via stdin so env is never written permanently unmasked on disk
+    // Execute launcher strictly via stdin pipe (secrets never written to remote files)
     let mut cmd = Command::new(&colab);
     cmd.env("PATH", augmented_path())
         .args(["exec", "-s", &session_name])
@@ -476,9 +578,7 @@ pub fn start_runtime(state: Arc<SharedState>) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let Ok(mut child) = cmd.spawn() else {
-        let mut g = state.inner.lock().expect("state");
-        g.state = ServerState::Error;
-        g.last_error = Some("Failed running colab exec".to_string());
+        rollback_colab_session_on_failure(&colab, &session_name, &state, "model", "Failed spawning colab exec");
         return;
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -487,27 +587,26 @@ pub fn start_runtime(state: Arc<SharedState>) {
     let exec_out = match child.wait_with_output() {
         Ok(o) => o,
         Err(e) => {
-            let mut g = state.inner.lock().expect("state");
-            g.state = ServerState::Error;
-            g.last_error = Some(e.to_string());
+            rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &e.to_string());
             return;
         }
     };
     if !exec_out.status.success() {
-        let err = String::from_utf8_lossy(&exec_out.stderr).trim().to_string();
-        let mut g = state.inner.lock().expect("state");
-        g.state = ServerState::Error;
-        g.last_error = Some(if err.is_empty() { "Remote Colab bootstrap failed".into() } else { err });
+        let stdout_tail = String::from_utf8_lossy(&exec_out.stdout);
+        let stderr_tail = String::from_utf8_lossy(&exec_out.stderr);
+        let combined = format!("{} {}", stderr_tail.trim(), stdout_tail.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "));
+        let msg = if combined.trim().is_empty() { "Remote Colab bootstrap failed".into() } else { combined.trim().to_string() };
+        rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &msg);
         return;
     }
+    update_step(&state, &boot_task_id, "model", "done", "Model ready");
 
-    // Open WebSocket SSH tunnel forwarding 18180 -> 18080 (+ 18181 -> 18081)
+    update_step(&state, &boot_task_id, "tunnel", "active", "Connecting SSH");
     if let Err(e) = spawn_ssh_tunnel(&state, &colab, &session_name, cfg.llm_upstream_port, cfg.tts_upstream_port, cfg.enable_tts) {
-        let mut g = state.inner.lock().expect("state");
-        g.state = ServerState::Error;
-        g.last_error = Some(e);
+        rollback_colab_session_on_failure(&colab, &session_name, &state, "tunnel", &e);
         return;
     }
+    update_step(&state, &boot_task_id, "tunnel", "done", "Connected");
 
     let now = unix_now();
     {
@@ -520,6 +619,10 @@ pub fn start_runtime(state: Arc<SharedState>) {
         g.started_at = Some(now);
         g.last_activity_at = Some(now);
         g.last_error = None;
+        if let Some(t) = g.tasks.iter_mut().find(|t| t.id == boot_task_id) {
+            t.status = "done".to_string();
+            t.updated_at = now;
+        }
     }
     state.push_log(&format!("Colab runtime online on http://127.0.0.1:{}/v1", cfg.llm_listen_port));
 }
@@ -533,12 +636,23 @@ fn spawn_ssh_tunnel(
     with_tts: bool,
 ) -> Result<(), String> {
     let ssh_bin = find_binary("ssh").ok_or("OpenSSH client not found")?;
-    let proxy_cmd = format!("{} ssh -s {} --proxy-mode", colab_bin.display(), session_name);
+    let (priv_key, pub_key) = ensure_koino_ssh_key(&state.data_dir)?;
+    let proxy_cmd = format!(
+        "\"{}\"{} ssh --proxy-mode --force -i \"{}\" -s {}",
+        colab_bin.display(),
+        "",
+        pub_key.display(),
+        session_name
+    );
     let mut args = vec![
         "-N".to_string(),
+        "-i".to_string(), priv_key.display().to_string(),
+        "-o".to_string(), "IdentitiesOnly=yes".to_string(),
         "-o".to_string(), "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(), "ServerAliveInterval=30".to_string(),
+        "-o".to_string(), "UserKnownHostsFile=/dev/null".to_string(),
         "-o".to_string(), "StrictHostKeyChecking=no".to_string(),
+        "-o".to_string(), "LogLevel=ERROR".to_string(),
         "-o".to_string(), format!("ProxyCommand={proxy_cmd}"),
         "-L".to_string(), format!("127.0.0.1:{llm_upstream}:127.0.0.1:18080"),
     ];
@@ -546,7 +660,7 @@ fn spawn_ssh_tunnel(
         args.push("-L".to_string());
         args.push(format!("127.0.0.1:{tts_upstream}:127.0.0.1:18081"));
     }
-    args.push("colab-koino".to_string());
+    args.push("root@colab-koino".to_string());
 
     let child = Command::new(ssh_bin)
         .env("PATH", augmented_path())
@@ -558,7 +672,7 @@ fn spawn_ssh_tunnel(
         .map_err(|e| format!("Failed starting SSH tunnel: {e}"))?;
     *state.tunnel_child_pid.lock().expect("pid") = Some(child.id());
 
-    for _ in 0..30 {
+    for _ in 0..40 {
         if probe_tcp(llm_upstream) {
             return Ok(());
         }
@@ -641,18 +755,24 @@ pub fn set_launchd_autostart(state: &Arc<SharedState>, enabled: bool) -> Result<
 }
 
 pub fn spawn_background_monitor(state: Arc<SharedState>) {
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(15));
-        let cfg = state.config.read().expect("config").clone();
-        let st = state.current_state();
-        if st == ServerState::Running && cfg.execution_mode == "colab" {
-            let last_act = state.inner.lock().expect("state").last_activity_at.unwrap_or(unix_now());
-            if unix_now().saturating_sub(last_act) >= cfg.idle_timeout_seconds {
-                state.push_log("Idle timeout reached — auto-stopping Colab GPU to protect units (0.00 u/h).");
-                stop_runtime(Arc::clone(&state));
+    thread::spawn(move || {
+        let mut tick: u64 = 0;
+        loop {
+            thread::sleep(Duration::from_secs(15));
+            tick += 1;
+            let cfg = state.config.read().expect("config").clone();
+            let st = state.current_state();
+            if st == ServerState::Running && cfg.execution_mode == "colab" {
+                let last_act = state.inner.lock().expect("state").last_activity_at.unwrap_or(unix_now());
+                if unix_now().saturating_sub(last_act) >= cfg.idle_timeout_seconds {
+                    state.push_log("Idle timeout reached — auto-stopping Colab GPU to protect units (0.00 u/h).");
+                    stop_runtime(Arc::clone(&state));
+                }
+            }
+            if st == ServerState::Running || tick % 3 == 0 {
+                inspect_prerequisites(&state);
             }
         }
-        inspect_prerequisites(&state);
     });
 }
 

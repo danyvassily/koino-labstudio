@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAEMON_VERSION: &str = "1.0.0";
+pub const DAEMON_VERSION: &str = "1.1.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {
@@ -47,6 +47,7 @@ pub struct PrerequisiteStatus {
     pub ollama_installed: bool,
     pub ollama_running: bool,
     pub claude_installed: bool,
+    pub claude_mcp_ready: bool,
     pub google_authenticated: bool,
     pub hf_token_present: bool,
     pub colab_cli_version: String,
@@ -62,6 +63,7 @@ impl Default for PrerequisiteStatus {
             ollama_installed: false,
             ollama_running: false,
             claude_installed: false,
+            claude_mcp_ready: false,
             google_authenticated: false,
             hf_token_present: false,
             colab_cli_version: String::new(),
@@ -447,7 +449,7 @@ impl SharedState {
             concat!(
                 "{{\"uv_installed\":{},\"colab_cli_installed\":{},\"colab_mcp_installed\":{},",
                 "\"ssh_installed\":{},\"ollama_installed\":{},\"ollama_running\":{},",
-                "\"claude_installed\":{},\"google_authenticated\":{},\"hf_token_present\":{},",
+                "\"claude_installed\":{},\"claude_mcp_ready\":{},\"google_authenticated\":{},\"hf_token_present\":{},",
                 "\"colab_cli_version\":\"{}\"}}"
             ),
             g.prerequisites.uv_installed,
@@ -457,6 +459,7 @@ impl SharedState {
             g.prerequisites.ollama_installed,
             g.prerequisites.ollama_running,
             g.prerequisites.claude_installed,
+            g.prerequisites.claude_mcp_ready,
             g.prerequisites.google_authenticated,
             g.prerequisites.hf_token_present,
             escape_json(&g.prerequisites.colab_cli_version),

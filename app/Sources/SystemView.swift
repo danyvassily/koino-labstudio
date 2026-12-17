@@ -63,6 +63,35 @@ struct SystemView: View {
                         .labelsHidden()
                         .frame(width: 140)
                     }
+
+                    StudioRule()
+
+                    HStack {
+                        Text(L10n.t("sys.idle", lang)).font(.system(size: 13.5, weight: .semibold))
+                        Spacer()
+                        Picker("Idle Timeout", selection: Binding(
+                            get: { st?.config.idleTimeoutSeconds ?? 1200 },
+                            set: { secs in Task { await controller.updateConfig(["idle_timeout_seconds": secs]) } }
+                        )) {
+                            Text("10 min").tag(600)
+                            Text("20 min").tag(1200)
+                            Text("30 min").tag(1800)
+                            Text("60 min").tag(3600)
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                    }
+
+                    HStack {
+                        Text(L10n.t("sys.wake", lang)).font(.system(size: 13.5, weight: .semibold))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { st?.config.autoWake ?? true },
+                            set: { v in Task { await controller.updateConfig(["auto_wake": v]) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
                 }
                 .padding(14)
                 .studioPlate(radius: 12)

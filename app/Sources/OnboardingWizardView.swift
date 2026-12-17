@@ -347,6 +347,14 @@ struct OnboardingWizardView: View {
                         Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly) }
                     }
 
+                Picker("Source", selection: $sourceFilter) {
+                    Text("All").tag("all")
+                    Text("Hugging Face").tag("Hugging Face")
+                    Text("Ollama").tag("Ollama")
+                }
+                .labelsHidden()
+                .frame(width: 120)
+
                 Toggle(L10n.t("models.gguf.only", lang), isOn: $ggufOnly)
                     .font(.system(size: 12))
 
@@ -354,6 +362,15 @@ struct OnboardingWizardView: View {
                     Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly) }
                 }
                 .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+            }
+
+            HStack(spacing: 8) {
+                TextField(lang == "fr" ? "Ou importer un repo/URL HF exact (ex: huihui-ai/Qwen3-14B-abliterated)" : "Or inspect ANY exact HF repo/URL", text: $customOllamaTag)
+                    .textFieldStyle(.roundedBorder)
+                Button(L10n.t("models.inspect", lang)) {
+                    Task { await controller.inspectHfRepo(customOllamaTag) }
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
             }
 
             HStack(spacing: 6) {

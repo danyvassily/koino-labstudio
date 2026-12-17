@@ -216,6 +216,24 @@ struct ModelsAndHardwareView: View {
                 .studioPlate(StudioPalette.elevated(scheme).opacity(0.45), radius: 10)
             }
 
+            if let dlTask = controller.status?.tasks.first(where: { $0.kind == "model_download" && $0.status == "running" }) {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dlTask.title).font(.system(size: 12.5, weight: .bold))
+                        if let done = dlTask.bytesDone {
+                            let mb = Double(done) / 1_048_576.0
+                            Text(String(format: "%.1f MB downloaded", mb))
+                                .font(.system(size: 11))
+                                .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(10)
+                .studioPlate(StudioPalette.accent(scheme).opacity(0.08), radius: 9)
+            }
+
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 ForEach(controller.catalogItems.prefix(10)) { item in
                     VStack(alignment: .leading, spacing: 6) {

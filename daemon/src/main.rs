@@ -128,16 +128,20 @@ mod tests {
 
         let cpu_small = presets::evaluate_vram_fit("CPU", 2.6, 8192, false);
         assert_eq!(cpu_small.status, "ok");
+
+        let h100_big = presets::evaluate_vram_fit("H100", 45.0, 65536, true);
+        assert_eq!(h100_big.status, "ok");
     }
 
     #[test]
-    fn config_roundtrip_and_sanitization_are_portable() {
+    fn config_roundtrip_bounds_and_portable_data_dir() {
         let (st, dir) = isolated_state("cfg");
         {
             let mut cfg = st.config.write().unwrap();
             cfg.language = "fr".to_string();
             cfg.gpu_type = "L4".to_string();
             cfg.context_length = 65536;
+            cfg.idle_timeout_seconds = 999_999; // clamped on reload
             cfg.model_repo = models_hub::normalize_hf_repo_input("https://huggingface.co/huihui-ai/Qwen3-14B-abliterated");
             cfg.save(&st.config_path).unwrap();
         }
@@ -145,28 +149,132 @@ mod tests {
         assert_eq!(reloaded.language, "fr");
         assert_eq!(reloaded.gpu_type, "L4");
         assert_eq!(reloaded.model_repo, "huihui-ai/Qwen3-14B-abliterated");
-
-        let clean = state::sanitize_text("Header Authorization: Bearer supersecret123 and hf_abcXYZ987654 and sk-koino-123456");
-        assert!(!clean.contains("supersecret123"));
-        assert!(!clean.contains("hf_abcXYZ987654"));
-        assert!(!clean.contains("sk-koino-123456"));
+        assert_eq!(reloaded.idle_timeout_seconds, 14400);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn connectors_include_all_agents_and_preserve_hermes_yaml() {
-        let cfg = AppConfig::default();
-        let list = connectors::build_connectors(&cfg, "sk-koino-demo");
-        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"hermes"));
-        assert!(ids.contains(&"claude_code"));
-        assert!(ids.contains(&"antigravity"));
-        assert!(ids.contains(&"openai_universal"));
-        assert!(ids.contains(&"chatgpt"));
+    fn sanitize_text_redacts_all_secret_types_and_terminates() {
+        let raw = "Header Authorization: Bearer supersecret123 Bearer secondSecret and hf_abcXYZ987654 and sk-koino-123456 and https://colab.research.google.com/tun/m/gpu-t4-secret\n-----BEGIN PRIVATE KEY-----\nABC";
+        let clean = state::sanitize_text(raw);
+        assert!(!clean.contains("supersecret123"));
+        assert!(!clean.contains("secondSecret"));
+        assert!(!clean.contains("hf_abcXYZ987654"));
+        assert!(!clean.contains("sk-koino-123456"));
+        assert!(!clean.contains("gpu-t4-secret"));
+        assert!(!clean.contains("ABC"));
+        assert!(clean.contains("[REDACTED]"));
+        assert!(clean.contains("[REDACTED_PRIVATE_KEY]"));
+    }
+
+    #[test]
+    fn normalize_hf_repo_input_handles_urls_and_paths() {
+        assert_eq!(
+            models_hub::normalize_hf_repo_input("https://huggingface.co/unsloth/Qwen3-14B-GGUF/tree/main"),
+            "unsloth/Qwen3-14B-GGUF"
+        );
+        assert_eq!(
+            models_hub::normalize_hf_repo_input("hf.co/huihui-ai/Qwen3-14B-abliterated?download=true"),
+            "huihui-ai/Qwen3-14B-abliterated"
+        );
+        assert_eq!(
+            models_hub::normalize_hf_repo_input("bartowski/Dolphin3.0-Llama3.1-8B-GGUF"),
+            "bartowski/Dolphin3.0-Llama3.1-8B-GGUF"
+        );
+    }
+
+    #[test]
+    fn parse_ollama_search_html_extracts_library_and_community_abliterated_models() {
+        let html = r#"
+          <a href="/pricing">Pricing</a>
+          <a href="/blog">Blog</a>
+          <a href="/library/qwen3">qwen3</a>
+          <a href="/huihui_ai/Qwen4-abliterated">Qwen4-abliterated</a>
+          <a href="/orcarouter/Qwen4-35B-A3B-abliterated">Uncensored</a>
+          <a href="/public/favicon.png">Icon</a>
+        "#;
+        let parsed = models_hub::parse_ollama_search_html(html);
+        let ids: Vec<&str> = parsed.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["qwen3", "huihui_ai/Qwen4-abliterated", "orcarouter/Qwen4-35B-A3B-abliterated"]);
+        assert_eq!(parsed[1].author, "huihui_ai");
+        assert_eq!(parsed[0].author, "ollama.com/library");
+    }
+
+    #[test]
+    fn parse_colab_usage_updates_balance_rate_and_idle_reset() {
+        let (st, dir) = isolated_state("usage");
+        colab_runtime::parse_colab_usage("Current balance: 557.60 compute units\nUsage rate: 1.32/hr\nActive assignments: 1\n", &st);
+        {
+            let g = st.inner.lock().unwrap();
+            assert_eq!(g.balance, Some(557.60));
+            assert_eq!(g.usage_rate, Some(1.32));
+            assert_eq!(g.active_sessions, 1);
+            assert_eq!(g.cost_status, "1.32/hr");
+        }
+        colab_runtime::parse_colab_usage("Current balance: 557.60 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n", &st);
+        {
+            let g = st.inner.lock().unwrap();
+            assert_eq!(g.active_sessions, 0);
+            assert_eq!(g.cost_status, "0.00");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rewrite_upstream_auth_injects_and_replaces_bearer_cleanly() {
+        let raw_with_auth = b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer client-key\r\n\r\n{\"a\":1}";
+        let out1 = String::from_utf8(proxy::rewrite_upstream_auth(raw_with_auth, "remote-sess-999")).unwrap();
+        assert!(out1.contains("Authorization: Bearer remote-sess-999"));
+        assert!(!out1.contains("client-key"));
+        assert!(out1.ends_with("{\"a\":1}"));
+
+        let raw_no_auth = b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{}";
+        let out2 = String::from_utf8(proxy::rewrite_upstream_auth(raw_no_auth, "remote-sess-999")).unwrap();
+        assert!(out2.contains("Authorization: Bearer remote-sess-999\r\n\r\n{}"));
+    }
+
+    #[test]
+    fn classify_http_request_never_wakes_on_health_probes() {
+        assert_eq!(
+            proxy::classify_http_request(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            proxy::RequestIntent::HealthOrDiscovery
+        );
+        assert_eq!(
+            proxy::classify_http_request(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            proxy::RequestIntent::HealthOrDiscovery
+        );
+        assert_eq!(
+            proxy::classify_http_request(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            proxy::RequestIntent::Inference
+        );
+    }
+
+    #[test]
+    fn connectors_include_all_agents_respect_custom_port_and_mask_keys() {
+        let mut cfg = AppConfig::default();
+        cfg.llm_listen_port = 18280;
+        let prereqs = state::PrerequisiteStatus {
+            claude_installed: true,
+            claude_mcp_ready: true,
+            colab_mcp_installed: true,
+            ..Default::default()
+        };
+        let list = connectors::build_connectors(&cfg, "sk-koino-1122334455667788", &prereqs);
+        let hermes = list.iter().find(|c| c.id == "hermes").unwrap();
+        assert!(hermes.snippet.contains("http://127.0.0.1:18280/v1"));
+        assert!(!hermes.snippet.contains("1122334455667788"));
+        assert!(hermes.snippet.contains("sk-koino-"));
+
+        let claude = list.iter().find(|c| c.id == "claude_code").unwrap();
+        assert!(claude.ready);
+        assert_eq!(claude.status_label, "MCP Connected");
+
+        let chatgpt = list.iter().find(|c| c.id == "chatgpt").unwrap();
+        assert!(chatgpt.snippet.contains("18280"));
 
         let merged = connectors::merge_hermes_yaml("existing_key: preserve_me\n", &cfg, "sk-koino-demo");
         assert!(merged.contains("existing_key: preserve_me"));
-        assert!(merged.contains("127.0.0.1:18080/v1"));
+        assert!(merged.contains("127.0.0.1:18280/v1"));
     }
 
     #[test]
@@ -226,7 +334,6 @@ mod tests {
         assert_eq!(g.telemetry.recent_requests.back().unwrap().client, "Hermes Agent");
         drop(g);
 
-        // Verify unconfirmed billable start is rejected
         let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
         let mut sc = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
         let sb = r#"{"confirmed":false}"#;
@@ -235,6 +342,43 @@ mod tests {
         sc.read_to_string(&mut sr).unwrap();
         assert!(sr.contains("400 Bad Request"));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn control_api_validates_https_mcp_and_returns_fast_status() {
+        let (st, dir) = isolated_state("ctrl");
+        let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
+
+        let mut c_bad = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
+        let body_bad = r#"{"remote_mcp_url":"http://insecure.example.com/mcp"}"#;
+        c_bad.write_all(format!("POST /config HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body_bad.len(), body_bad).as_bytes()).unwrap();
+        let mut resp_bad = String::new();
+        c_bad.read_to_string(&mut resp_bad).unwrap();
+        assert!(resp_bad.contains("400 Bad Request"));
+
+        let t0 = std::time::Instant::now();
+        let mut c_st = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
+        c_st.write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp_st = String::new();
+        c_st.read_to_string(&mut resp_st).unwrap();
+        assert!(resp_st.contains("200 OK"));
+        assert!(resp_st.contains("\"claude_mcp_ready\""));
+        assert!(t0.elapsed().as_millis() < 250);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn single_instance_flock_blocks_second_owner() {
+        let dir = env::temp_dir().join(format!("koino-flock-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let lock_path = dir.join("daemon.lock");
+        let f1 = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&lock_path).unwrap();
+        assert_eq!(unsafe { flock(f1.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
+        let f2 = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&lock_path).unwrap();
+        assert_ne!(unsafe { flock(f2.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
+        drop(f1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

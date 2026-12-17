@@ -15,6 +15,12 @@ struct GatewayView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerRow
+                if let err = st?.lastError, !err.isEmpty {
+                    lastErrorBanner(err)
+                }
+                if let bootTask = st?.tasks.first(where: { $0.kind == "runtime_boot" && $0.status == "running" }) {
+                    bootProgressCard(bootTask)
+                }
                 heroPipelineCard
                 HStack(alignment: .top, spacing: 14) {
                     modelLocationCard
@@ -46,7 +52,28 @@ struct GatewayView: View {
 
             StudioStatusPill(text: pillText, color: pillColor)
 
+            if isRunning, let cfg = st?.config {
+                let remainingMin = max(0, (cfg.idleTimeoutSeconds - (st?.idleSeconds ?? 0) + 59) / 60)
+                Text(lang == "fr" ? "Veille auto : \(remainingMin) min" : "Auto-stop: \(remainingMin)m")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
+            }
+
             Spacer()
+
+            if isRunning {
+                Button {
+                    Task { await controller.runTestInference() }
+                } label: {
+                    if controller.isTestingModel {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(L10n.t("gateway.test", lang), systemImage: "bolt.badge.checkmark")
+                    }
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
+                .disabled(controller.isTestingModel)
+            }
 
             Button {
                 controller.onboardingStep = 1
@@ -330,6 +357,51 @@ struct GatewayView: View {
             Text(title).font(.system(size: 10.5)).foregroundStyle(StudioPalette.inkSecondary(scheme))
             Text(value).font(.system(size: 15, weight: .bold).monospacedDigit())
         }
+    }
+
+    private func lastErrorBanner(_ err: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(StudioPalette.failureInk(scheme))
+            Text(err)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(StudioPalette.failureInk(scheme))
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(11)
+        .background(StudioPalette.failureInk(scheme).opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(StudioPalette.failureInk(scheme).opacity(0.35), lineWidth: 1))
+    }
+
+    private func bootProgressCard(_ task: TaskRecordInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(L10n.t("gateway.booting", lang))
+                    .font(.system(size: 13.5, weight: .bold))
+                Spacer()
+                Text(task.target)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
+            }
+            HStack(spacing: 8) {
+                ForEach(task.steps) { step in
+                    let col: Color = step.status == "done" ? StudioPalette.successInk(scheme) : (step.status == "active" ? StudioPalette.accent(scheme) : StudioPalette.inkSecondary(scheme))
+                    HStack(spacing: 5) {
+                        Image(systemName: step.status == "done" ? "checkmark.circle.fill" : (step.status == "active" ? "circle.dotted.circle" : "circle"))
+                            .foregroundStyle(col)
+                        Text(step.title)
+                            .font(.system(size: 11.5, weight: step.status == "active" ? .bold : .medium))
+                            .foregroundStyle(col)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(12)
+        .studioPlate(StudioPalette.accent(scheme).opacity(0.08), border: StudioPalette.accent(scheme).opacity(0.32), radius: 11)
     }
 
     private func formatDuration(_ secs: Int) -> String {

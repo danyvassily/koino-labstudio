@@ -4,10 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "=== 1/3 Rust unit tests ==="
+echo "=== 1/5 Rust daemon unit & integration tests ==="
 (cd "$ROOT/daemon" && cargo test)
 
-echo "=== 2/3 Swift 6 unit tests ==="
+echo "=== 2/5 Python Colab bootstrap unit tests ==="
+python3 -B -m unittest "$ROOT/daemon/src/bootstrap/test_colab_server.py"
+
+echo "=== 3/5 Swift 6 UI & model contract unit tests ==="
 mkdir -p "$ROOT/dist/staging"
 TEST_BIN="$ROOT/dist/staging/AppUnitTests"
 SWIFT_SRCS=()
@@ -26,8 +29,90 @@ swiftc -O -parse-as-library -swift-version 6 \
 
 "$TEST_BIN"
 
-echo "=== 3/3 Open-source hygiene audit (secrets & personal paths) ==="
-if grep -rnE "Hermes-Qwen-Colab-prive|hermes-qwen|/Users/[A-Za-z0-9_.-]+|ghp_[A-Za-z0-9]{15,}|gho_[A-Za-z0-9]{15,}|hf_[A-Za-z0-9]{15,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}" \
+echo "=== 4/5 Isolated daemon E2E smoke test (--no-colab) ==="
+SMOKE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/koino-smoke.XXXXXX")"
+DAEMON_PID=""
+cleanup() {
+  if [[ -n "$DAEMON_PID" ]]; then kill "$DAEMON_PID" 2>/dev/null || true; fi
+  rm -rf "$SMOKE_DIR"
+}
+trap cleanup EXIT
+
+cat > "$SMOKE_DIR/config.json" <<JSON
+{
+  "language": "en",
+  "appearance_mode": "dark",
+  "onboarding_completed": true,
+  "execution_mode": "colab",
+  "gpu_type": "T4",
+  "high_mem": false,
+  "context_length": 32768,
+  "model_preset_id": "qwen3-14b-iq4",
+  "model_source": "huggingface",
+  "model_repo": "unsloth/Qwen3-14B-GGUF",
+  "model_file": "Qwen3-14B-IQ4_XS.gguf",
+  "model_alias": "qwen3-14b",
+  "model_vram_gb": 8.2,
+  "enable_tts": false,
+  "tts_model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+  "idle_timeout_seconds": 1200,
+  "auto_wake": true,
+  "llm_listen_port": 18680,
+  "tts_listen_port": 18681,
+  "control_port": 18689,
+  "llm_upstream_port": 18780,
+  "tts_upstream_port": 18781,
+  "remote_mcp_url": null
+}
+JSON
+
+DAEMON_BIN="$ROOT/daemon/target/release/koino-labstudio-daemon"
+if [[ ! -x "$DAEMON_BIN" ]]; then
+  DAEMON_BIN="$ROOT/dist/staging/koino-labstudio-daemon"
+fi
+
+KOINO_DATA_DIR="$SMOKE_DIR" "$DAEMON_BIN" --no-colab --control-port 18689 > "$SMOKE_DIR/daemon.log" 2>&1 &
+DAEMON_PID=$!
+
+python3 - <<'PY'
+import json, time, urllib.error, urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for _ in range(30):
+    try:
+        with opener.open("http://127.0.0.1:18689/health", timeout=1) as r:
+            if r.status == 200:
+                break
+    except Exception:
+        time.sleep(0.2)
+else:
+    raise SystemExit("SMOKE_DAEMON_UNREACHABLE")
+
+t0 = time.monotonic()
+with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
+    st = json.loads(r.read().decode())
+    dt_ms = (time.monotonic() - t0) * 1000.0
+    assert st["version"] == "1.1.0", st["version"]
+    assert "claude_mcp_ready" in st["prerequisites"]
+    assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
+    print(f"SMOKE_STATUS_OK ({dt_ms:.1f} ms)")
+
+req_unconf = urllib.request.Request("http://127.0.0.1:18689/runtime/start", data=b'{"confirmed":false}', method="POST")
+try:
+    opener.open(req_unconf, timeout=2)
+    raise SystemExit("Expected 400 for unconfirmed GPU start")
+except urllib.error.HTTPError as e:
+    assert e.code == 400
+    print("SMOKE_CONFIRMATION_GATE_OK (400)")
+
+req_vram = urllib.request.Request("http://127.0.0.1:18689/vram/check", data=b'{"gpu_type":"L4","model_vram_gb":17.8,"context_length":32768,"enable_tts":false}', method="POST")
+with opener.open(req_vram, timeout=2) as r:
+    vf = json.loads(r.read().decode())
+    assert vf["status"] in ("ok", "tight"), vf
+    print(f"SMOKE_VRAM_OK ({vf['status']}, {vf['estimated_vram_gb']} GB)")
+PY
+
+echo "=== 5/5 Open-source hygiene audit (secrets & personal paths) ==="
+if grep -rnE --exclude-dir=__pycache__ "Hermes-Qwen-Colab-prive|hermes-qwen|/Users/[A-Za-z0-9_.-]+|ghp_[A-Za-z0-9]{15,}|gho_[A-Za-z0-9]{15,}|hf_[A-Za-z0-9]{15,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}" \
     app/ daemon/src/ scripts/build.sh scripts/package_dmg.sh scripts/make_icns.swift README.md README.fr.md 2>/dev/null | grep -v "hf_dummy_unit_test"; then
   echo "HYGIENE_AUDIT_FAILED" >&2
   exit 1

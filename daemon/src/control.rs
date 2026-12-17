@@ -196,6 +196,40 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             thread::spawn(move || colab_runtime::stop_runtime(st));
             write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
         }
+        ("POST", "/runtime/test-inference") => {
+            let cfg = state.config.read().expect("config").clone();
+            let started = std::time::Instant::now();
+            let payload = format!(
+                "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with OK.\"}}],\"max_tokens\":16,\"stream\":false}}",
+                escape_json(&cfg.model_alias)
+            );
+            match models_hub::loopback_http_request(cfg.llm_listen_port, "POST", "/v1/chat/completions", Some(&payload), 25_000) {
+                Ok((code, resp)) if (200..300).contains(&code) => {
+                    let latency = started.elapsed().as_millis();
+                    let preview = parse_json(&resp)
+                        .ok()
+                        .and_then(|v| v.get("choices")?.as_array()?.first()?.get("message")?.get("content")?.as_str().map(|s| s.trim().to_string()))
+                        .unwrap_or_else(|| "OK".to_string());
+                    write_json(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &format!("{{\"ok\":true,\"status\":{},\"latency_ms\":{},\"reply\":\"{}\"}}", code, latency, escape_json(&preview)),
+                    );
+                }
+                Ok((code, resp)) => {
+                    write_json(
+                        &mut stream,
+                        502,
+                        "Bad Gateway",
+                        &format!("{{\"ok\":false,\"error\":\"Gateway HTTP {}: {}\"}}", code, escape_json(&crate::state::sanitize_text(&resp))),
+                    );
+                }
+                Err(e) => {
+                    write_json(&mut stream, 502, "Bad Gateway", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)));
+                }
+            }
+        }
         ("GET", "/models/catalog") => {
             let q = query_param(query, "q").unwrap_or_default();
             let src = query_param(query, "source").unwrap_or_else(|| "all".to_string());
@@ -248,6 +282,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 },
                 "claude_code" => match connectors::apply_claude_mcp_connector() {
                     Ok(msg) => {
+                        colab_runtime::inspect_prerequisites(&state);
                         connectors::refresh_connectors(&state);
                         state.push_log(&msg);
                         write_json(&mut stream, 200, "OK", &format!("{{\"ok\":true,\"message\":\"{}\"}}", escape_json(&msg)));

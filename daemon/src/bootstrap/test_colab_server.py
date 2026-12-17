@@ -1,0 +1,79 @@
+"""Unit tests for KOINO labstudio's Colab Python bootstrap scripts."""
+
+import importlib.util
+import io
+import json
+import py_compile
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+
+
+def load_colab_server():
+    spec = importlib.util.spec_from_file_location("koino_colab_server", HERE / "koino_colab_server.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestColabBootstrap(unittest.TestCase):
+    def test_bootstrap_python_files_compile_cleanly(self):
+        py_compile.compile(str(HERE / "koino_colab_server.py"), doraise=True)
+        py_compile.compile(str(HERE / "koino_tts_server.py"), doraise=True)
+
+    def test_resolve_hf_file_handles_none_sizes_and_prefers_q4(self):
+        mod = load_colab_server()
+        fake_meta = {
+            "sha": "deadbeef1234",
+            "siblings": [
+                {"rfilename": "README.md", "size": 100},
+                {"rfilename": "Model-Q8_0.gguf", "size": None, "lfs": {"size": 14000000000, "sha256": "aaa"}},
+                {"rfilename": "Model-IQ4_XS.gguf", "size": None, "lfs": {"size": 8000000000, "sha256": "bbb"}},
+                {"rfilename": "Model-Q5_K_M.gguf", "size": 9500000000},
+            ],
+        }
+        fake_resp = io.BytesIO(json.dumps(fake_meta).encode("utf-8"))
+        fake_resp.__enter__ = lambda s: s
+        fake_resp.__exit__ = lambda s, *a: False
+
+        with mock.patch.object(mod.urllib.request, "urlopen", return_value=fake_resp):
+            url, fname, size, sha = mod.resolve_hf_file("org/Model-GGUF", "auto")
+
+        self.assertEqual(fname, "Model-IQ4_XS.gguf")
+        self.assertEqual(size, 8000000000)
+        self.assertEqual(sha, "bbb")
+        self.assertEqual(url, "https://huggingface.co/org/Model-GGUF/resolve/deadbeef1234/Model-IQ4_XS.gguf")
+
+    def test_resolve_hf_file_raises_helpful_error_when_no_gguf(self):
+        mod = load_colab_server()
+        fake_meta = {
+            "sha": "main",
+            "siblings": [
+                {"rfilename": "model.safetensors", "size": 5000000000},
+                {"rfilename": "config.json", "size": 800},
+            ],
+        }
+        fake_resp = io.BytesIO(json.dumps(fake_meta).encode("utf-8"))
+        fake_resp.__enter__ = lambda s: s
+        fake_resp.__exit__ = lambda s, *a: False
+
+        with mock.patch.object(mod.urllib.request, "urlopen", return_value=fake_resp):
+            with self.assertRaises(RuntimeError) as ctx:
+                mod.resolve_hf_file("huihui-ai/Qwen3-14B-abliterated", "auto")
+        self.assertIn("GGUF", str(ctx.exception))
+
+    def test_resolve_hf_file_accepts_direct_url(self):
+        mod = load_colab_server()
+        url, fname, size, sha = mod.resolve_hf_file("https://example.org/weights/custom.gguf?download=1", "ignored")
+        self.assertEqual(url, "https://example.org/weights/custom.gguf?download=1")
+        self.assertEqual(fname, "custom.gguf")
+        self.assertIsNone(size)
+        self.assertIsNone(sha)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

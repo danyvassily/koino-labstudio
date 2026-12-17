@@ -21,10 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.umask(0o077)
-BASE_DIR = Path("/content/koino-labstudio")
-BASE_DIR.mkdir(mode=0o700, exist_ok=True)
+BASE_DIR = Path(os.environ.get("KOINO_BASE_DIR", "/content/koino-labstudio"))
 MODELS_DIR = BASE_DIR / "models"
-MODELS_DIR.mkdir(mode=0o700, exist_ok=True)
 
 LLAMA_RELEASE_TAG = "b13304"
 CUDA_ASSETS = {
@@ -131,10 +129,19 @@ def resolve_hf_file(repo: str, filename: str):
     match = next((s for s in siblings if s.get("rfilename") == filename), None)
     if match is None and filename.lower() == "auto":
         ggufs = [s for s in siblings if s.get("rfilename", "").lower().endswith(".gguf")]
-        if ggufs:
-            ggufs.sort(key=lambda s: (0 if "q4" in s["rfilename"].lower() or "iq4" in s["rfilename"].lower() else 1, s.get("size", 0)))
-            match = ggufs[0]
-            filename = match["rfilename"]
+        if not ggufs:
+            raise RuntimeError(
+                f"No .gguf file found in '{repo}' (llama-server requires GGUF weights). "
+                f"Search Hugging Face for '{repo.split('/')[-1]}-GGUF' or choose a GGUF quantization."
+            )
+        ggufs.sort(
+            key=lambda s: (
+                0 if "q4" in s["rfilename"].lower() or "iq4" in s["rfilename"].lower() else 1,
+                int(s.get("size") or (s.get("lfs") or {}).get("size") or 0),
+            )
+        )
+        match = ggufs[0]
+        filename = match["rfilename"]
     if match is None:
         raise RuntimeError(f"File '{filename}' not found in Hugging Face repo '{repo}'")
     rev = meta.get("sha") or "main"
@@ -186,6 +193,8 @@ def _halt_pidfile(name: str, marker: str):
 
 
 def start_servers():
+    BASE_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
+    MODELS_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     total_vram, _, has_gpu = probe_gpu()
     url, resolved_name, size, sha = resolve_hf_file(MODEL_REPO, MODEL_FILE)
     safe_sub = MODEL_REPO.replace("/", "__") if "/" in MODEL_REPO else "direct"

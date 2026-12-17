@@ -146,6 +146,7 @@ struct PrerequisiteStatusInfo: Codable, Equatable {
     var ollamaInstalled: Bool
     var ollamaRunning: Bool
     var claudeInstalled: Bool
+    var claudeMcpReady: Bool
     var googleAuthenticated: Bool
     var hfTokenPresent: Bool
     var colabCliVersion: String
@@ -158,6 +159,7 @@ struct PrerequisiteStatusInfo: Codable, Equatable {
         case ollamaInstalled = "ollama_installed"
         case ollamaRunning = "ollama_running"
         case claudeInstalled = "claude_installed"
+        case claudeMcpReady = "claude_mcp_ready"
         case googleAuthenticated = "google_authenticated"
         case hfTokenPresent = "hf_token_present"
         case colabCliVersion = "colab_cli_version"

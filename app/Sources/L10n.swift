@@ -108,6 +108,10 @@ enum L10n {
         case "sys.rerun": return isFr ? "Relancer l’assistant de configuration" : "Re-run Guided Setup Wizard"
         case "sys.hf": return isFr ? "Jeton Hugging Face (modèles privés / gated)" : "Hugging Face Token (optional, for gated models)"
         case "sys.save": return isFr ? "Enregistrer dans Trousseau" : "Save to Keychain"
+        case "sys.idle": return isFr ? "Arrêt automatique si inactif" : "Idle Auto-Stop Timeout"
+        case "sys.wake": return isFr ? "Réveil automatique sur requête API" : "Auto-Wake GPU on API Request"
+        case "gateway.test": return isFr ? "Tester le modèle" : "Test Model"
+        case "gateway.booting": return isFr ? "Déploiement automatique sur Colab…" : "Automated Colab Boot in Progress…"
         default: return key
         }
     }

@@ -19,6 +19,7 @@ final class StudioController {
     var catalogLoading: Bool = false
     var inspectedRepo: HfRepoInspectResponse?
     var inspectingRepo: Bool = false
+    var isTestingModel: Bool = false
 
     private let controlPort: Int
     private var pollTask: Task<Void, Never>?
@@ -183,6 +184,34 @@ final class StudioController {
 
     func stopRuntime() async {
         _ = await postJSON("/runtime/stop")
+    }
+
+    func runTestInference() async {
+        isTestingModel = true
+        defer { isTestingModel = false }
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/runtime/test-inference") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = Data("{}".utf8)
+        req.timeoutInterval = 30
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if (200...299).contains(code) {
+                    let ms = obj["latency_ms"] as? Int ?? 0
+                    let reply = obj["reply"] as? String ?? "OK"
+                    toastMessage = lang == "fr"
+                        ? "Test réussi (\(ms) ms) : \"\(reply)\""
+                        : "Inference OK (\(ms) ms): \"\(reply)\""
+                    await refresh()
+                } else if let err = obj["error"] as? String {
+                    taskError = err
+                }
+            }
+        } catch {
+            taskError = error.localizedDescription
+        }
     }
 
     func setLaunchdAutostart(_ enabled: Bool) async {
