@@ -290,16 +290,37 @@ final class StudioController {
     }
 
     func saveHfToken(_ token: String) async {
-        if KeychainHelper.saveSecret(account: "hf_token", value: token) {
-            await refreshPrerequisites()
-            toastMessage = lang == "fr" ? "Jeton Hugging Face enregistré dans le Trousseau." : "Hugging Face token saved in macOS Keychain."
-        } else {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             taskError = lang == "fr" ? "Jeton vide ou invalide." : "Empty or invalid token."
+            return
+        }
+        if await postJSON("/secrets/hf-token", payload: ["value": trimmed]) {
+            toastMessage = lang == "fr" ? "Jeton Hugging Face enregistré dans le coffre privé (0600)." : "Hugging Face token saved in private 0600 vault."
         }
     }
 
     func deleteHfToken() async {
-        KeychainHelper.deleteSecret(account: "hf_token")
-        await refreshPrerequisites()
+        _ = await postJSON("/secrets/hf-token", payload: ["value": ""])
+    }
+
+    func buildAiConnectPrompt(target: String) -> String {
+        let gw = status?.gatewayUrl ?? "http://127.0.0.1:18080/v1"
+        let tts = status?.ttsUrl ?? "http://127.0.0.1:18081/v1"
+        let model = status?.config.modelAlias ?? "koino-llm"
+        switch target {
+        case "hermes":
+            return lang == "fr"
+                ? "Connecte mon Hermes Agent à mon instance locale KOINO labstudio : ajoute ou configure le provider 'koino-colab' dans ~/.hermes/config.yaml avec base_url=\(gw), tts_url=\(tts) et model=\(model), puis exécute un test simple pour vérifier que Hermès répond via KOINO."
+                : "Connect my Hermes Agent to my local KOINO labstudio gateway: configure provider 'koino-colab' in ~/.hermes/config.yaml with base_url=\(gw), tts_url=\(tts), and model=\(model), then verify with a quick test chat."
+        case "claude":
+            return lang == "fr"
+                ? "Connecte mon agent (Claude Code / Antigravity) à Google Colab via KOINO labstudio : exécute `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` (ou ajoute `colab-mcp` dans mcpServers JSON), vérifie `colab usage` et teste l’API OpenAI locale \(gw) (modèle \(model))."
+                : "Connect my agent (Claude Code / Antigravity) to KOINO labstudio: register Google's official colab-mcp (`claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` or add to mcpServers JSON) and verify the local OpenAI endpoint \(gw) with model \(model)."
+        default:
+            return lang == "fr"
+                ? "Configure mon outil IA (Codex, Cursor, Continue ou Open WebUI) pour utiliser ma passerelle OpenAI locale KOINO labstudio : base_url=\(gw), modèle=\(model). Si une clé API est demandée, lis-la dans \"~/Library/Application Support/KOINO labstudio/gateway.key\"."
+                : "Configure my AI coding client (Codex, Cursor, Continue, or Open WebUI) to use my local KOINO labstudio OpenAI endpoint: base_url=\(gw), model=\(model). Read the local gateway API key from \"~/Library/Application Support/KOINO labstudio/gateway.key\" if required."
+        }
     }
 }

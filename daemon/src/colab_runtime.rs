@@ -1,5 +1,5 @@
-use crate::config::{escape_json, home_dir, random_hex_token};
-use crate::models_hub::{has_keychain_secret, inspect_ollama_runtime, read_keychain_secret};
+use crate::config::{escape_json, has_local_secret, home_dir, random_hex_token, read_local_secret};
+use crate::models_hub::inspect_ollama_runtime;
 use crate::state::{PrerequisiteStatus, ServerState, SharedState, TaskRecord, TaskStep, format_hms, unix_now};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -68,14 +68,15 @@ pub fn is_launchd_autostart_installed() -> bool {
         .exists()
 }
 
-pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
+pub fn inspect_prerequisites(state: &Arc<SharedState>, fetch_live_usage: bool) -> PrerequisiteStatus {
     let uv = find_binary("uv").is_some();
     let colab_bin = find_binary("colab");
     let colab_mcp = find_binary("colab-mcp").is_some();
     let ssh = find_binary("ssh").is_some();
     let ollama = inspect_ollama_runtime();
     let claude_bin = find_binary("claude");
-    let hf_tok = has_keychain_secret("hf_token");
+    let hf_tok = has_local_secret(&state.data_dir, "hf_token");
+    let ssh_key_ready = ensure_koino_ssh_key(&state.data_dir).is_ok();
     let launchd_installed = is_launchd_autostart_installed();
 
     let claude_mcp_ready = claude_bin.as_ref().is_some_and(|bin| {
@@ -102,8 +103,9 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
             colab_cli_version = String::from_utf8_lossy(&ver.stdout).trim().to_string();
         }
 
-        // Only query `colab usage` when an OAuth token is already stored so we never spawn an unsolicited browser OAuth popup!
-        if !no_colab && google_authenticated {
+        // Only query `colab usage` when explicitly requested (startup / refresh / active GPU) and OAuth already exists,
+        // avoiding repeated macOS Keychain prompts or unsolicited browser popups while idle.
+        if fetch_live_usage && !no_colab && google_authenticated {
             if let Ok(usage) = Command::new(bin)
                 .env("PATH", augmented_path())
                 .arg("usage")
@@ -135,6 +137,8 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>) -> PrerequisiteStatus {
         claude_mcp_ready,
         google_authenticated,
         hf_token_present: hf_tok,
+        ssh_key_ready,
+        secret_vault_ready: true,
         colab_cli_version,
     };
 
@@ -276,7 +280,7 @@ pub fn install_colab_tools_async(state: Arc<SharedState>) -> String {
             t.updated_at = unix_now();
         }
         drop(g);
-        inspect_prerequisites(&state);
+        inspect_prerequisites(&state, false);
         state.push_log("Official google-colab-cli & colab-mcp tools installed.");
     });
 
@@ -298,7 +302,7 @@ pub fn trigger_google_auth_async(state: Arc<SharedState>) -> Result<String, Stri
             Ok(o) if o.status.success() => {
                 let txt = String::from_utf8_lossy(&o.stdout).to_string();
                 parse_colab_usage(&txt, &st);
-                inspect_prerequisites(&st);
+                inspect_prerequisites(&st, true);
                 st.push_log("Google Colab authentication verified cleanly.");
             }
             Ok(o) => {
@@ -331,7 +335,7 @@ pub fn google_logout(state: &Arc<SharedState>) -> Result<String, String> {
         g.balance = None;
         g.usage_rate = None;
     }
-    inspect_prerequisites(state);
+    inspect_prerequisites(state, false);
     state.push_log("Signed out of Google Colab OAuth session.");
     Ok(state.to_status_json())
 }
@@ -539,13 +543,26 @@ pub fn start_runtime(state: Arc<SharedState>) {
     update_step(&state, &boot_task_id, "upload", "done", "Uploaded");
 
     update_step(&state, &boot_task_id, "model", "active", "Installing CUDA & GGUF");
+    if cfg.use_drive_cache {
+        state.push_log("Mounting Google Drive cache at /content/drive for persistent model storage...");
+        let _ = Command::new(&colab)
+            .env("PATH", augmented_path())
+            .args(["drivemount", "-s", &session_name, "/content/drive"])
+            .output();
+    }
     state.push_log("Deploying llama-server + Python environment inside Colab VM...");
 
-    let hf_tok = read_keychain_secret("hf_token").unwrap_or_default();
+    let hf_tok = read_local_secret(&state.data_dir, "hf_token").unwrap_or_default();
+    let base_dir_override = if cfg.use_drive_cache {
+        "  'KOINO_BASE_DIR': '/content/drive/MyDrive/KOINO-labstudio',\n"
+    } else {
+        ""
+    };
     let launch_script = format!(
         concat!(
             "import os, subprocess, sys\n",
             "env = {{**os.environ,\n",
+            "{}",
             "  'KOINO_MODEL_REPO': {:?},\n",
             "  'KOINO_MODEL_FILE': {:?},\n",
             "  'KOINO_MODEL_ALIAS': {:?},\n",
@@ -557,6 +574,7 @@ pub fn start_runtime(state: Arc<SharedState>) {
             "}}\n",
             "subprocess.run([sys.executable, '-u', '/content/koino_colab_server.py'], env=env, check=True)\n"
         ),
+        base_dir_override,
         cfg.model_repo,
         cfg.model_file,
         cfg.model_alias,
@@ -770,7 +788,7 @@ pub fn spawn_background_monitor(state: Arc<SharedState>) {
                 }
             }
             if st == ServerState::Running || tick % 3 == 0 {
-                inspect_prerequisites(&state);
+                inspect_prerequisites(&state, st == ServerState::Running);
             }
         }
     });

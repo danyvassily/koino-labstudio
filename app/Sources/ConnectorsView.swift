@@ -31,6 +31,37 @@ struct ConnectorsView: View {
                     endpointPill("Local Key", controller.status?.gatewayKeyPreview ?? "sk-koino-••••")
                 }
 
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(StudioPalette.accent(scheme))
+                        Text(L10n.t("conn.ai.title", lang))
+                            .font(.system(size: 14, weight: .bold))
+                    }
+                    Text(L10n.t("conn.ai.body", lang))
+                        .font(.system(size: 12))
+                        .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                    HStack(spacing: 10) {
+                        Button(L10n.t("conn.ai.hermes", lang)) {
+                            controller.copyText(controller.buildAiConnectPrompt(target: "hermes"))
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+
+                        Button(L10n.t("conn.ai.claude", lang)) {
+                            controller.copyText(controller.buildAiConnectPrompt(target: "claude"))
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle())
+
+                        Button(L10n.t("conn.ai.universal", lang)) {
+                            controller.copyText(controller.buildAiConnectPrompt(target: "codex"))
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle())
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .studioPlate(StudioPalette.accent(scheme).opacity(0.08), border: StudioPalette.accent(scheme).opacity(0.32), radius: 12)
+
                 ForEach(controller.status?.connectors ?? []) { c in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

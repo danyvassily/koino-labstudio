@@ -33,8 +33,14 @@ swiftc -O -parse-as-library -swift-version 6 \
   "${SWIFT_SOURCES[@]}" \
   -o "$MACOS_DIR/KOINOLabstudio"
 
-echo "4/4 Ad-hoc codesign & strict verification..."
-codesign --force --deep --sign - "$APP_DIST"
+echo "4/4 Code signing & strict verification..."
+SIGN_ID="-"
+WANTED_ID="${KOINO_SIGN_IDENTITY:-KOINO Labstudio Local}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$WANTED_ID\""; then
+  SIGN_ID="$WANTED_ID"
+  echo "Using persistent local code-signing identity: $SIGN_ID"
+fi
+codesign --force --deep --sign "$SIGN_ID" "$APP_DIST"
 codesign --verify --deep --strict "$APP_DIST"
 
 echo "BUILD_OK -> $APP_DIST"

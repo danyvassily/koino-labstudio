@@ -110,6 +110,19 @@ struct ModelsAndHardwareView: View {
             .padding(12)
             .studioPlate(radius: 11)
 
+            if cfg?.executionMode != "mac_local" {
+                Toggle(L10n.t("hw.drivecache", lang), isOn: Binding(
+                    get: { cfg?.useDriveCache ?? false },
+                    set: { v in Task { await controller.updateConfig(["use_drive_cache": v]) } }
+                ))
+                .toggleStyle(.switch)
+                .font(.system(size: 12.5))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .studioPlate(radius: 10)
+            }
+
             if let fit {
                 let col: Color = fit.status == "ok" ? StudioPalette.successInk(scheme) : (fit.status == "tight" ? StudioPalette.warningInk(scheme) : StudioPalette.failureInk(scheme))
                 HStack(spacing: 8) {

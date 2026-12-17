@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAEMON_VERSION: &str = "1.1.0";
+pub const DAEMON_VERSION: &str = "1.2.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {
@@ -50,6 +50,8 @@ pub struct PrerequisiteStatus {
     pub claude_mcp_ready: bool,
     pub google_authenticated: bool,
     pub hf_token_present: bool,
+    pub ssh_key_ready: bool,
+    pub secret_vault_ready: bool,
     pub colab_cli_version: String,
 }
 
@@ -66,6 +68,8 @@ impl Default for PrerequisiteStatus {
             claude_mcp_ready: false,
             google_authenticated: false,
             hf_token_present: false,
+            ssh_key_ready: false,
+            secret_vault_ready: true,
             colab_cli_version: String::new(),
         }
     }
@@ -450,7 +454,7 @@ impl SharedState {
                 "{{\"uv_installed\":{},\"colab_cli_installed\":{},\"colab_mcp_installed\":{},",
                 "\"ssh_installed\":{},\"ollama_installed\":{},\"ollama_running\":{},",
                 "\"claude_installed\":{},\"claude_mcp_ready\":{},\"google_authenticated\":{},\"hf_token_present\":{},",
-                "\"colab_cli_version\":\"{}\"}}"
+                "\"ssh_key_ready\":{},\"secret_vault_ready\":{},\"colab_cli_version\":\"{}\"}}"
             ),
             g.prerequisites.uv_installed,
             g.prerequisites.colab_cli_installed,
@@ -462,6 +466,8 @@ impl SharedState {
             g.prerequisites.claude_mcp_ready,
             g.prerequisites.google_authenticated,
             g.prerequisites.hf_token_present,
+            g.prerequisites.ssh_key_ready,
+            g.prerequisites.secret_vault_ready,
             escape_json(&g.prerequisites.colab_cli_version),
         );
 

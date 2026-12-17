@@ -10,7 +10,8 @@ struct AppUnitTests {
             try testStudioStatusFullJsonDecoding()
             try testCatalogAndHfInspectDecoding()
             try await testControllerStateAndMenuBarSymbols()
-            print("SWIFT_UNIT_TESTS_OK (6/6)")
+            try await testAiConnectPromptBuilder()
+            print("SWIFT_UNIT_TESTS_OK (7/7)")
         } catch {
             fputs("SWIFT_UNIT_TESTS_FAILED: \(error)\n", stderr)
             exit(1)
@@ -60,7 +61,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -94,6 +95,7 @@ struct AppUnitTests {
             "model_vram_gb": 8.2,
             "enable_tts": false,
             "tts_model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+            "use_drive_cache": true,
             "idle_timeout_seconds": 1200,
             "auto_wake": true,
             "llm_listen_port": 18080,
@@ -121,6 +123,8 @@ struct AppUnitTests {
             "claude_mcp_ready": true,
             "google_authenticated": true,
             "hf_token_present": false,
+            "ssh_key_ready": true,
+            "secret_vault_ready": true,
             "colab_cli_version": "0.8.1"
           },
           "connectors": [],
@@ -157,7 +161,10 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.1.0",
+        guard decoded.version == "1.2.0",
+              decoded.config.useDriveCache,
+              decoded.prerequisites.sshKeyReady,
+              decoded.prerequisites.secretVaultReady,
               decoded.prerequisites.claudeMcpReady,
               decoded.telemetry.activeLlmRequests == 1,
               decoded.launchdAutostart else {
@@ -225,6 +232,20 @@ struct AppUnitTests {
         }
         ctrl.taskError = nil
         print("OK testControllerStateAndMenuBarSymbols")
+    }
+
+    @MainActor
+    private static func testAiConnectPromptBuilder() async throws {
+        let ctrl = StudioController(controlPort: 59996, autoPoll: false, autoStartDaemon: false)
+        let hermes = ctrl.buildAiConnectPrompt(target: "hermes")
+        let claude = ctrl.buildAiConnectPrompt(target: "claude")
+        let codex = ctrl.buildAiConnectPrompt(target: "codex")
+        guard hermes.contains("koino-colab"),
+              claude.contains("colab-mcp"),
+              codex.contains("gateway.key") else {
+            throw TestErr("AI connect prompts missing required endpoints")
+        }
+        print("OK testAiConnectPromptBuilder")
     }
 }
 

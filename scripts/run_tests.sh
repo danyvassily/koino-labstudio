@@ -55,6 +55,7 @@ cat > "$SMOKE_DIR/config.json" <<JSON
   "model_vram_gb": 8.2,
   "enable_tts": false,
   "tts_model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+  "use_drive_cache": false,
   "idle_timeout_seconds": 1200,
   "auto_wake": true,
   "llm_listen_port": 18680,
@@ -91,10 +92,21 @@ t0 = time.monotonic()
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
-    assert st["version"] == "1.1.0", st["version"]
+    assert st["version"] == "1.2.0", st["version"]
     assert "claude_mcp_ready" in st["prerequisites"]
+    assert st["prerequisites"]["secret_vault_ready"] is True
     assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
     print(f"SMOKE_STATUS_OK ({dt_ms:.1f} ms)")
+
+req_tok = urllib.request.Request("http://127.0.0.1:18689/secrets/hf-token", data=b'{"value":"hf_dummy_smoke_token"}', method="POST")
+with opener.open(req_tok, timeout=2) as r:
+    tok_st = json.loads(r.read().decode())
+    assert tok_st["prerequisites"]["hf_token_present"] is True
+req_del = urllib.request.Request("http://127.0.0.1:18689/secrets/hf-token", method="DELETE")
+with opener.open(req_del, timeout=2) as r:
+    del_st = json.loads(r.read().decode())
+    assert del_st["prerequisites"]["hf_token_present"] is False
+print("SMOKE_VAULT_0600_OK")
 
 req_unconf = urllib.request.Request("http://127.0.0.1:18689/runtime/start", data=b'{"confirmed":false}', method="POST")
 try:
@@ -113,7 +125,7 @@ PY
 
 echo "=== 5/5 Open-source hygiene audit (secrets & personal paths) ==="
 if grep -rnE --exclude-dir=__pycache__ "Hermes-Qwen-Colab-prive|hermes-qwen|/Users/[A-Za-z0-9_.-]+|ghp_[A-Za-z0-9]{15,}|gho_[A-Za-z0-9]{15,}|hf_[A-Za-z0-9]{15,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}" \
-    app/ daemon/src/ scripts/build.sh scripts/package_dmg.sh scripts/make_icns.swift README.md README.fr.md 2>/dev/null | grep -v "hf_dummy_unit_test"; then
+    app/ daemon/src/ scripts/build.sh scripts/package_dmg.sh scripts/make_icns.swift scripts/setup_local_cert.sh README.md README.fr.md 2>/dev/null | grep -v "hf_dummy_"; then
   echo "HYGIENE_AUDIT_FAILED" >&2
   exit 1
 fi

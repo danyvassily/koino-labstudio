@@ -72,7 +72,7 @@ fn main() {
     let state = SharedState::new(cfg.clone(), cfg_path, d_dir, gateway_key, no_colab);
     *state.lock_file.lock().expect("lock") = Some(lock_file);
 
-    colab_runtime::inspect_prerequisites(&state);
+    colab_runtime::inspect_prerequisites(&state, true);
     connectors::refresh_connectors(&state);
     state.push_log(&format!(
         "KOINO labstudio v{} daemon started (PID {}, LLM :{}, TTS :{}, Control :{}).",
@@ -379,6 +379,56 @@ mod tests {
         let f2 = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&lock_path).unwrap();
         assert_ne!(unsafe { flock(f2.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
         drop(f1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_secret_vault_sets_0600_and_roundtrips_without_keychain() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!("koino-vault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        config::save_local_secret(&dir, "hf_token", "hf_dummy_vault_secret_123").unwrap();
+        assert!(config::has_local_secret(&dir, "hf_token"));
+        assert_eq!(config::read_local_secret(&dir, "hf_token").as_deref(), Some("hf_dummy_vault_secret_123"));
+        let mode = std::fs::metadata(dir.join("secrets/hf_token")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        config::delete_local_secret(&dir, "hf_token");
+        assert!(!config::has_local_secret(&dir, "hf_token"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn use_drive_cache_config_persists_cleanly() {
+        let (st, dir) = isolated_state("drive");
+        {
+            let mut cfg = st.config.write().unwrap();
+            cfg.use_drive_cache = true;
+            cfg.save(&st.config_path).unwrap();
+        }
+        let reloaded = AppConfig::load_or_create(&st.config_path);
+        assert!(reloaded.use_drive_cache);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hf_token_control_endpoint_stores_and_deletes_secret() {
+        let (st, dir) = isolated_state("hfep");
+        let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
+
+        let mut c1 = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
+        let b1 = r#"{"value":"hf_dummy_ep_999"}"#;
+        c1.write_all(format!("POST /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b1.len(), b1).as_bytes()).unwrap();
+        let mut r1 = String::new();
+        c1.read_to_string(&mut r1).unwrap();
+        assert!(r1.contains("200 OK"));
+        assert!(r1.contains("\"hf_token_present\":true"));
+
+        let mut c2 = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
+        c2.write_all(b"DELETE /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut r2 = String::new();
+        c2.read_to_string(&mut r2).unwrap();
+        assert!(r2.contains("\"hf_token_present\":false"));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

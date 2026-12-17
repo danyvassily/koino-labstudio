@@ -1,4 +1,4 @@
-use crate::config::{escape_json, home_dir};
+use crate::config::{escape_json, home_dir, read_local_secret};
 use crate::json_util::{JsonValue, parse_json};
 use crate::presets::model_presets;
 use crate::state::{
@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-pub const KEYCHAIN_SERVICE: &str = "io.koino.labstudio.secrets";
+pub fn read_hf_token(state: &SharedState) -> Option<String> {
+    read_local_secret(&state.data_dir, "hf_token")
+}
 
 #[derive(Clone, Debug)]
 pub struct OllamaRuntimeSummary {
@@ -60,22 +62,6 @@ pub struct HfFileInfo {
 
 pub fn models_storage_dir(state: &SharedState) -> PathBuf {
     state.data_dir.join("Models")
-}
-
-pub fn read_keychain_secret(account: &str) -> Option<String> {
-    let out = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if val.is_empty() { None } else { Some(val) }
-}
-
-pub fn has_keychain_secret(account: &str) -> bool {
-    read_keychain_secret(account).is_some()
 }
 
 pub fn normalize_hf_repo_input(raw: &str) -> String {
@@ -394,7 +380,8 @@ pub fn search_catalog(
     // 1. Live Hugging Face Search — COMPLETELY UNRESTRICTED across ALL public & open-weight models
     //    (including uncensored, abliterated, Dolphin, Huihui, DavidAU, Bartowski, Unsloth, etc.)
     if source_filter == "all" || source_filter == "Hugging Face" {
-        if let Ok(hf_items) = fetch_hf_search(query, gguf_only, &local_records) {
+        let tok = read_hf_token(state);
+        if let Ok(hf_items) = fetch_hf_search(query, gguf_only, &local_records, tok.as_deref()) {
             items.extend(hf_items);
         }
     }
@@ -492,7 +479,12 @@ pub fn search_catalog(
     format!("{{\"items\":{json}}}")
 }
 
-fn fetch_hf_search(query: &str, gguf_only: bool, records: &[LocalModelRecord]) -> Result<Vec<CatalogItem>, String> {
+fn fetch_hf_search(
+    query: &str,
+    gguf_only: bool,
+    records: &[LocalModelRecord],
+    hf_token: Option<&str>,
+) -> Result<Vec<CatalogItem>, String> {
     let encoded = percent_encode(query);
     let url = if query.is_empty() {
         format!(
@@ -505,7 +497,7 @@ fn fetch_hf_search(query: &str, gguf_only: bool, records: &[LocalModelRecord]) -
             if gguf_only { "filter=gguf&" } else { "" }
         )
     };
-    let raw = curl_get(&url, true)?;
+    let raw = curl_get(&url, hf_token)?;
     let val = parse_json(&raw)?;
     let Some(arr) = val.as_array() else {
         return Ok(Vec::new());
@@ -579,7 +571,7 @@ fn fetch_hf_search(query: &str, gguf_only: bool, records: &[LocalModelRecord]) -
 fn fetch_ollama_registry_search(query: &str) -> Result<Vec<CatalogItem>, String> {
     let encoded = percent_encode(query);
     let url = format!("https://ollama.com/search?q={encoded}");
-    let html = curl_get(&url, false)?;
+    let html = curl_get(&url, None)?;
     Ok(parse_ollama_search_html(&html))
 }
 
@@ -639,13 +631,14 @@ pub fn parse_ollama_search_html(html: &str) -> Vec<CatalogItem> {
     out
 }
 
-pub fn inspect_hf_repo(raw_repo: &str) -> Result<String, String> {
+pub fn inspect_hf_repo(state: &SharedState, raw_repo: &str) -> Result<String, String> {
     let clean = normalize_hf_repo_input(raw_repo);
     if clean.is_empty() || clean.contains("..") {
         return Err("Invalid Hugging Face repository identifier".to_string());
     }
     let url = format!("https://huggingface.co/api/models/{clean}?blobs=true");
-    let raw = curl_get(&url, true)?;
+    let tok = read_hf_token(state);
+    let raw = curl_get(&url, tok.as_deref())?;
     let val = parse_json(&raw)?;
     if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
         return Err(sanitize_text(err));
@@ -760,7 +753,7 @@ pub fn start_hf_download(
     let tid_ret = task_id.clone();
 
     thread::spawn(move || {
-        let token = read_keychain_secret("hf_token");
+        let token = read_hf_token(&state);
         let mut args = vec!["-fL", "-sS", "-o", dest_path.to_str().unwrap_or("")];
         if token.is_some() {
             args.push("--config");
@@ -878,8 +871,7 @@ fn resolve_local_state(id: &str, records: &[LocalModelRecord]) -> String {
         .unwrap_or_else(|| "not_installed".to_string())
 }
 
-fn curl_get(url: &str, use_hf_token: bool) -> Result<String, String> {
-    let token = if use_hf_token { read_keychain_secret("hf_token") } else { None };
+fn curl_get(url: &str, token: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args(["-sS", "-L", "--max-time", "12"]);
     if token.is_some() {

@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub model_vram_gb: f64,
     pub enable_tts: bool,
     pub tts_model: String,
+    pub use_drive_cache: bool,
     pub idle_timeout_seconds: u64,
     pub auto_wake: bool,
     pub llm_listen_port: u16,
@@ -50,6 +51,7 @@ impl Default for AppConfig {
             model_vram_gb: 8.2,
             enable_tts: false,
             tts_model: "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice".to_string(),
+            use_drive_cache: false,
             idle_timeout_seconds: 1200,
             auto_wake: true,
             llm_listen_port: 18080,
@@ -138,6 +140,50 @@ pub fn mask_key_preview(key: &str) -> String {
     format!("sk-koino-••••{tail}")
 }
 
+pub fn secrets_dir(dir: &Path) -> PathBuf {
+    dir.join("secrets")
+}
+
+pub fn save_local_secret(dir: &Path, account: &str, value: &str) -> std::io::Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || account.contains("..") || account.contains('/') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid secret input"));
+    }
+    let sdir = secrets_dir(dir);
+    fs::create_dir_all(&sdir)?;
+    fs::set_permissions(&sdir, fs::Permissions::from_mode(0o700))?;
+    let target = sdir.join(account);
+    let tmp = sdir.join(format!("{account}.tmp"));
+    {
+        let mut f = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
+        f.write_all(trimmed.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, &target)?;
+    Ok(())
+}
+
+pub fn read_local_secret(dir: &Path, account: &str) -> Option<String> {
+    if account.contains("..") || account.contains('/') {
+        return None;
+    }
+    let raw = fs::read_to_string(secrets_dir(dir).join(account)).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
+pub fn has_local_secret(dir: &Path, account: &str) -> bool {
+    read_local_secret(dir, account).is_some()
+}
+
+pub fn delete_local_secret(dir: &Path, account: &str) {
+    if account.contains("..") || account.contains('/') {
+        return;
+    }
+    let _ = fs::remove_file(secrets_dir(dir).join(account));
+}
+
 impl AppConfig {
     pub fn load_or_create(path: &Path) -> Self {
         if let Some(parent) = path.parent() {
@@ -210,6 +256,9 @@ impl AppConfig {
         if let Some(b) = val.get("enable_tts").and_then(|v| v.as_bool()) {
             cfg.enable_tts = b;
         }
+        if let Some(b) = val.get("use_drive_cache").and_then(|v| v.as_bool()) {
+            cfg.use_drive_cache = b;
+        }
         if let Some(s) = val.get("tts_model").and_then(|v| v.as_str())
             && !s.trim().is_empty()
         {
@@ -267,6 +316,7 @@ impl AppConfig {
                 "  \"model_vram_gb\": {:.2},\n",
                 "  \"enable_tts\": {},\n",
                 "  \"tts_model\": \"{}\",\n",
+                "  \"use_drive_cache\": {},\n",
                 "  \"idle_timeout_seconds\": {},\n",
                 "  \"auto_wake\": {},\n",
                 "  \"llm_listen_port\": {},\n",
@@ -292,6 +342,7 @@ impl AppConfig {
             self.model_vram_gb,
             self.enable_tts,
             escape_json(&self.tts_model),
+            self.use_drive_cache,
             self.idle_timeout_seconds,
             self.auto_wake,
             self.llm_listen_port,

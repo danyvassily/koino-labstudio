@@ -5,36 +5,165 @@
 <h1 align="center">KOINO labstudio</h1>
 
 <p align="center">
-  <strong>Poste de travail macOS open-source (MIT) reliant Google Colab GPU, Hugging Face et Ollama à vos agents IA (Hermès, Claude Code, ChatGPT, Cursor, Antigravity) — sans jamais copier de code Python dans un notebook.</strong>
+  <strong>Poste de travail macOS open-source (MIT) reliant Google Colab GPU, les modèles Hugging Face &amp; Ollama sans restriction et vos agents IA (Hermès, Claude Code, Codex, Cursor, ChatGPT) — sans code Python manuel, sans Terminal, et avec autorisations macOS uniques.</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-blue.svg" alt="Licence MIT" /></a>
-  <a href="README.md">English version (EN)</a>
+  <img src="https://img.shields.io/badge/Version-1.2.0-8b7cff" alt="Version 1.2.0" />
+  <img src="https://img.shields.io/badge/Plateforme-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
+  <a href="README.md"><strong>🇬🇧 Read English documentation (README.md)</strong></a>
 </p>
 
 ---
 
-## Parcours utilisateur (zéro Python manuel, zéro Terminal)
+## Sommaire
 
-1. **Télécharger l’application** et suivre l’assistant de premier démarrage.
-2. **Se connecter via Google Auth** : un clic ouvre l’authentification officielle Google ; KOINO installe [`googlecolab/google-colab-cli`](https://github.com/googlecolab/google-colab-cli) et [`googlecolab/colab-mcp`](https://github.com/googlecolab/colab-mcp) automatiquement.
-3. **Choisir GPU, mémoire et modèle** :
-   - Cartes : `CPU`, `T4 (16 Go)`, `L4 (24 Go)`, `G4`, `A100 (40 Go)`, `H100 (80 Go)` + option `High-RAM` + contexte `8K–128K` + vérification VRAM anti-crash.
-   - Catalogue **100 % ouvert Hugging Face & Ollama** : recherche en direct sans restriction (y compris modèles `abliterated`, non censurés, code, ou privés avec jeton Trousseau), ou exécution locale sur Mac via Ollama.
-4. **Déploiement Python automatique** : KOINO transfère le lanceur sur la VM Colab, télécharge `llama-server` CUDA et les poids GGUF, lance Python + voix TTS optionnelle, et ouvre `http://127.0.0.1:18080/v1`.
-5. **Connecter vos agents IA** en 1 clic : **Hermes Agent**, **Claude Code (MCP)**, **Antigravity / Gemini CLI / Windsurf**, **Cursor / Open WebUI (OpenAI API)** et **ChatGPT (MCP HTTPS)**.
+1. [Comment fonctionne KOINO labstudio ?](#comment-fonctionne-koino-labstudio-)
+2. [Installation & Autorisations macOS (une seule fois)](#installation--autorisations-macos-une-seule-fois)
+3. [Comment paramétrer GPU, mémoire, modèles et cache](#comment-paramétrer-gpu-mémoire-modèles-et-cache)
+4. [Demander à une IA de connecter l’application automatiquement](#demander-à-une-ia-de-connecter-lapplication-automatiquement)
+5. [Référence des connecteurs manuels](#référence-des-connecteurs-manuels)
+6. [Tests, sécurité & pistes d’amélioration](#tests-sécurité--pistes-damélioration)
+7. [Conditions Google Colab & Licence MIT](#conditions-google-colab--licence-mit)
 
-## Compilation & tests
+---
 
-```bash
-chmod +x scripts/*.sh
-./scripts/build.sh
-./scripts/run_tests.sh
-./scripts/package_dmg.sh
+## Comment fonctionne KOINO labstudio ?
+
+**KOINO labstudio** réunit une interface native **macOS 14+ SwiftUI** et un démon **Rust sans dépendance externe (`koino-labstudio-daemon`)**.
+
+Dès que vous cliquez sur **Démarrer GPU** (ou lors d’une requête entrante), KOINO orchestre toute l’infrastructure pour vous :
+
+```text
++-----------------------------------------------------------------------------+
+| Vos agents IA sur Mac (API OpenAI locale + MCP)                             |
+| Hermes Agent · Claude Code · Codex · Cursor · Open WebUI · Antigravity      |
++--------------------------------------+--------------------------------------+
+                                       | http://127.0.0.1:18080/v1 (+18081 TTS)
+                                       v
++-----------------------------------------------------------------------------+
+| KOINO labstudio (Application SwiftUI + Démon Rust)                          |
+| • Assistant guidé en 5 étapes (Google Auth, GPU, RAM, Modèle, Connecteurs)  |
+| • Coffre privé 0600 + clé SSH Ed25519 dédiée (fini les popups Trousseau)    |
+| • Catalogue 100 % ouvert Hugging Face & Ollama + jauge VRAM anti-crash      |
+| • Compteur de tokens SSE/JSON en direct & veille automatique à 0,00 u/h     |
++--------------------------------------+--------------------------------------+
+                                       | google-colab-cli + Tunnel SSH sécurisé
+                                       v
++-----------------------------------------------------------------------------+
+| Votre VM Google Colab (/content/koino-labstudio ou cache Google Drive)      |
+| • Serveur llama-server CUDA + service vocal Python Qwen3-TTS optionnel      |
++-----------------------------------------------------------------------------+
 ```
 
-Si macOS Gatekeeper bloque un `.dmg` téléchargé sans notarisation Apple payante :
+- **Aucun notebook à ouvrir ni code Python à copier** : KOINO transfère [`koino_colab_server.py`](daemon/src/bootstrap/koino_colab_server.py) et [`koino_tts_server.py`](daemon/src/bootstrap/koino_tts_server.py), vérifie le GPU CUDA, télécharge `llama-server` et le modèle `.gguf` choisi, puis ouvre un tunnel SSH chiffré vers `127.0.0.1`.
+- **Aucune mauvaise surprise de facturation** : le délai d’inactivité (`10–60 min`, `20 min` par défaut) exécute `colab stop` automatiquement pour ramener votre consommation à **`0,00 u/h`**. Avec **Réveil automatique**, la requête suivante de Hermès ou Cursor relance le GPU sans intervention.
+
+---
+
+## Installation & Autorisations macOS (une seule fois)
+
+### Option A : Compiler depuis les sources
+```bash
+git clone https://github.com/danyvassily/koino-labstudio.git
+cd koino-labstudio
+./scripts/build.sh
+open "dist/staging/KOINO labstudio.app"
+```
+
+### Option B : Depuis le `.dmg` téléchargé
+KOINO labstudio est gratuit et open-source (sans certificat Apple payant à 99 $/an). Après avoir glissé `KOINO labstudio.app` dans `/Applications`, exécutez **une seule fois** :
 ```bash
 xattr -cr "/Applications/KOINO labstudio.app"
+open "/Applications/KOINO labstudio.app"
 ```
+
+### Fini les demandes répétées de mot de passe macOS
+Depuis la **`v1.2.0`**, KOINO règle les relances de mots de passe / Trousseau :
+1. **Connexion Google Colab (`google-colab-cli`)** : lors de votre **1re connexion Google**, si macOS demande l’accès Trousseau pour `google-colab-cli`, cliquez **une seule fois** sur **« Toujours autoriser »** (*Always Allow*). KOINO ne sonde plus `colab usage` en boucle lorsque le GPU est en veille.
+2. **Coffre privé local `0600`** : le jeton optionnel Hugging Face (`hf_...`) et la clé locale passerelle (`gateway.key`) sont stockés dans `~/Library/Application Support/KOINO labstudio/secrets/` (permissions `0700`/`0600` strictes). Aucune popup Trousseau répétitive après une mise à jour.
+3. **Clé SSH dédiée (`koino_ed25519`)** : créée automatiquement sans mot de passe dans les données de l’app (`IdentitiesOnly=yes`).
+4. **Certificat local persistant pour développeurs (facultatif)** : si vous recompilez souvent depuis les sources, exécutez une seule fois :
+   ```bash
+   ./scripts/setup_local_cert.sh
+   ./scripts/build.sh
+   ```
+   `build.sh` utilisera automatiquement l’identité `"KOINO Labstudio Local"` afin que macOS conserve vos autorisations entre deux compilations.
+
+---
+
+## Comment paramétrer GPU, mémoire, modèles et cache
+
+Tout se règle dans l’**Assistant guidé** au démarrage ou à tout moment dans **GPU & Modèles** et **Système** :
+
+### 1. Choix du GPU & de la mémoire
+| Carte | VRAM | High-RAM | Modèles conseillés | Usage idéal |
+| :--- | :--- | :--- | :--- | :--- |
+| **CPU** | RAM VM | Optionnel | `1B–4B` Q4 | Tests gratuits / scripts légers |
+| **T4** | 16 Go | Oui | `7B–14B` (`IQ4_XS` / `Q4_K_M`) | Meilleur rapport unités (~1,3 u/h) |
+| **L4 / G4** | 24 Go | Fixe | `14B Q6_K`, `24B–32B Q4` | Code rapide & contextes 64K |
+| **A100** | 40 Go | Oui | `32B Q6/Q8`, `70B Q3/IQ4` | Gros modèles & contexte 128K |
+| **H100** | 80 Go | Oui | `70B+ Q6/Q8` + Voix TTS | Précision et vitesse maximales |
+
+KOINO calcule en temps réel **Poids + Cache KV (`8K–128K`) + Voix TTS** pour prévenir tout plantage mémoire (*OOM*), et active automatiquement la quantification KV Q4/Q8 ainsi que YaRN au-delà de `40K`.
+
+### 2. Tous les modèles Hugging Face & Ollama (zéro restriction)
+- **Recherche libre en direct** : accédez à **tout** Hugging Face (`GGUF uniquement` activable/désactivable) et à `ollama.com` (bibliothèque officielle + dépôts communautaires comme `huihui_ai/...`), y compris les variantes **`abliterated`**, **non censurées**, spécialisées code ou raisonnement.
+- **Import direct par URL ou `auteur/dépôt`** : collez n’importe quel lien Hugging Face, cliquez sur **Voir fichiers / quantifications**, choisissez le `.gguf` exact et cliquez sur **Utiliser sur Colab** (ou **Télécharger Mac**).
+- **Modèles privés / gated** : ajoutez votre jeton `hf_...` dans **Système → Jeton Hugging Face** (coffre `0600`).
+- **Cache Google Drive (optionnel)** : activez **Mettre en cache les modèles sur mon Google Drive** dans **GPU & Modèles** pour sauvegarder vos modèles dans `/content/drive/MyDrive/KOINO-labstudio` et éviter de les retélécharger entre deux sessions.
+
+### 3. Protection des unités & bascule Mac local
+- Dans **Système** : choisissez **10 / 20 / 30 / 60 min** avant arrêt automatique (`0,00 u/h`) et activez/désactivez le **Réveil automatique sur requête API**.
+- Pour travailler hors ligne sans dépenser d’unités Colab, basculez sur **Mon Mac uniquement (Ollama local)**.
+
+---
+
+## Demander à une IA de connecter l’application automatiquement
+
+Vous pouvez demander directement à votre IA (**Hermes Agent**, **Claude Code**, **Codex**, **Cursor** ou **Antigravity**) de connecter et vérifier KOINO à votre place ! Dans l’onglet **Connecteurs** de l’app, 3 boutons copient ces prompts en 1 clic :
+
+### Pour connecter **Hermes Agent** *(à coller dans votre IA / terminal agent)*
+> *« Connecte mon Hermes Agent à mon instance locale KOINO labstudio : ajoute ou configure le provider `koino-colab` dans `~/.hermes/config.yaml` avec `base_url=http://127.0.0.1:18080/v1`, `tts_url=http://127.0.0.1:18081/v1` et `model=koino-llm` (lis la clé locale dans `~/Library/Application Support/KOINO labstudio/gateway.key` si nécessaire), puis vérifie avec un message test que Hermès répond bien via KOINO. »*
+
+### Pour connecter **Claude Code** / **Antigravity** / **Windsurf**
+> *« Connecte mon agent (Claude Code / Antigravity) à Google Colab via KOINO labstudio : exécute `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` (ou ajoute `colab-mcp` dans `mcpServers` JSON), vérifie `colab usage` et teste l’API OpenAI locale `http://127.0.0.1:18080/v1`. »*
+
+### Pour connecter **Codex** / **Cursor** / **Open WebUI** / **Continue** / **SDK**
+> *« Configure mon outil IA (Codex, Cursor, Continue ou Open WebUI) sur ma passerelle OpenAI locale KOINO labstudio : `base_url=http://127.0.0.1:18080/v1` avec le modèle actif dans `~/Library/Application Support/KOINO labstudio/config.json` et la clé API locale dans `~/Library/Application Support/KOINO labstudio/gateway.key`. »*
+
+---
+
+## Référence des connecteurs manuels
+
+| Outil IA | Protocole | Configuration rapide |
+| :--- | :--- | :--- |
+| **Hermes Agent** | OpenAI local + Voix TTS | Bouton **Configurer en 1 clic** dans **Connecteurs** (`~/.hermes/config.yaml` sauvegardé en `.koino.bak`) |
+| **Claude Code** | MCP (`googlecolab/colab-mcp`) | Bouton **Configurer en 1 clic** ou `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` |
+| **Antigravity / Gemini CLI / Windsurf** | MCP (`mcpServers`) | Bouton **Copier config** sur la carte MCP dans **Connecteurs** |
+| **Codex / Cursor / Open WebUI / SDK** | API REST OpenAI | URL : `http://127.0.0.1:18080/v1` + bouton **Copier la clé API locale** |
+| **ChatGPT (Web/Cloud)** | MCP HTTPS distant | Exige une URL publique `https://` (ex. Cloudflare Tunnel) — jamais `127.0.0.1` en direct |
+
+---
+
+## Tests, sécurité & pistes d’amélioration
+
+```bash
+./scripts/run_tests.sh     # Tests Rust + Python + Swift 6 + Smoke E2E + Audit zéro-secret
+./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.2.0-arm64.dmg
+```
+
+### Prochaines pistes d’amélioration (`v1.3+`)
+- Assemblage automatique des modèles GGUF multi-fichiers (`-00001-of-00003.gguf`) pour 70B+ sur A100/H100.
+- Bouton tunnel HTTPS `cloudflared` intégré directement dans la carte ChatGPT.
+- Profils rapides dans la barre des menus (*« T4 rapide »*, *« L4 code 32B »*, *« Mac hors ligne »*).
+- Journal en direct des téléchargements multi-Go directement dans l’écran d’attente.
+
+---
+
+## Conditions Google Colab & Licence MIT
+
+- Chaque utilisateur se connecte avec **son propre** compte Google via OAuth officiel (`google-colab-cli`) et gère ses propres unités Colab.
+- **KOINO labstudio** est un projet open-source indépendant basé sur [`googlecolab/google-colab-cli`](https://github.com/googlecolab/google-colab-cli) et [`googlecolab/colab-mcp`](https://github.com/googlecolab/colab-mcp), sans affiliation avec Google LLC.
+- Distribué sous licence [MIT](LICENSE).

@@ -137,7 +137,7 @@ struct SystemView: View {
                         Text(L10n.t("sys.hf", lang)).font(.system(size: 14, weight: .bold))
                         Spacer()
                         StudioStatusPill(
-                            text: (st?.prerequisites.hfTokenPresent ?? false) ? "Keychain OK" : "Optional",
+                            text: (st?.prerequisites.hfTokenPresent ?? false) ? "Vault 0600 OK" : "Optional",
                             color: (st?.prerequisites.hfTokenPresent ?? false) ? StudioPalette.successInk(scheme) : StudioPalette.inkSecondary(scheme)
                         )
                     }
@@ -159,6 +159,35 @@ struct SystemView: View {
                     }
                 }
                 .padding(14)
+                .studioPlate(radius: 12)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label(L10n.t("sys.perm.title", lang), systemImage: "checkmark.shield.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(StudioPalette.accent(scheme))
+                        Spacer()
+                    }
+                    Text(L10n.t("sys.perm.body", lang))
+                        .font(.system(size: 12))
+                        .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                    HStack(spacing: 12) {
+                        StudioStatusPill(
+                            text: (st?.prerequisites.secretVaultReady ?? true) ? "Vault 0600" : "Vault",
+                            color: StudioPalette.successInk(scheme)
+                        )
+                        StudioStatusPill(
+                            text: (st?.prerequisites.sshKeyReady ?? false) ? "SSH Ed25519" : "SSH pending",
+                            color: (st?.prerequisites.sshKeyReady ?? false) ? StudioPalette.successInk(scheme) : StudioPalette.warningInk(scheme)
+                        )
+                        StudioStatusPill(
+                            text: (st?.prerequisites.googleAuthenticated ?? false) ? "Google OAuth OK" : "Google Auth pending",
+                            color: (st?.prerequisites.googleAuthenticated ?? false) ? StudioPalette.successInk(scheme) : StudioPalette.warningInk(scheme)
+                        )
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .studioPlate(radius: 12)
 
                 VStack(alignment: .leading, spacing: 6) {

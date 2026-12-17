@@ -5,36 +5,76 @@
 <h1 align="center">KOINO labstudio</h1>
 
 <p align="center">
-  <strong>Open-source macOS AI workstation connecting Google Colab GPUs, Hugging Face, and Ollama to your coding & voice agents — with zero manual Python notebooks or terminal setup.</strong>
+  <strong>Open-source macOS AI workstation (MIT) connecting Google Colab GPUs, unrestricted Hugging Face &amp; Ollama models, and your coding &amp; voice agents — with zero manual Python notebooks, zero terminal setup, and one-time macOS permissions.</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Version-1.2.0-8b7cff" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
-  <a href="README.fr.md">Version française (FR)</a>
+  <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
 
 ---
 
-## Why KOINO labstudio?
+## Table of Contents
 
-1. **Zero Manual Notebook or Terminal Setup**: Sign in once with **Google Auth**, and KOINO installs [`googlecolab/google-colab-cli`](https://github.com/googlecolab/google-colab-cli) & [`googlecolab/colab-mcp`](https://github.com/googlecolab/colab-mcp), deploys CUDA `llama-server` + Python inside your Colab VM, downloads your chosen model, and forwards secure local SSH tunnels (`http://127.0.0.1:18080/v1`).
-2. **GPU, Memory & VRAM Guardrails**: Pick `CPU`, `T4 (16 GB)`, `L4 (24 GB)`, `G4`, `A100 (40 GB)`, or `H100 (80 GB)`, toggle Colab Pro `High-RAM`, set context (`8K`–`128K`), and inspect live VRAM fit before spending compute units.
-3. **Unrestricted Hugging Face & Ollama Hub**: Search and load **any** Hugging Face GGUF repository or Ollama model (including `abliterated`, `uncensored`, coding, and gated models via macOS Keychain HF token) — or run locally via Ollama on Mac.
-4. **Universal Agent Connectors**: Ready-to-use local OpenAI gateway & MCP setup for **Hermes Agent**, **Claude Code**, **Antigravity / Gemini CLI / Windsurf**, **Cursor / Open WebUI / Continue**, and **ChatGPT (Remote HTTPS MCP)**.
-5. **Compute-Unit Protection & Live Telemetry**: Real-time token counters (`session`, `all-time`, `tok/s`), model storage visibility, live request indicators, and automatic idle GPU shutoff (`0.00 u/h`).
+1. [How It Works](#how-it-works)
+2. [Installation & One-Time macOS Permissions](#installation--one-time-macos-permissions)
+3. [How to Configure GPU, Memory, Models & Cache](#how-to-configure-gpu-memory-models--cache)
+4. [Ask an AI Assistant to Connect Everything for You](#ask-an-ai-assistant-to-connect-everything-for-you)
+5. [Manual Connector Reference (Hermes, Claude Code, Codex, Cursor, ChatGPT)](#manual-connector-reference)
+6. [Testing, Security & Roadmap](#testing-security--roadmap)
+7. [Google Colab Terms & MIT License](#google-colab-terms--mit-license)
+
+---
+
+## How It Works
+
+**KOINO labstudio** pairs a native **macOS 14+ SwiftUI** control interface with a lightweight, zero-dependency **Rust daemon (`koino-labstudio-daemon`)**.
+
+When you start a runtime, KOINO handles the entire remote cloud infrastructure automatically:
+
+```text
++-----------------------------------------------------------------------------+
+| AI Clients on your Mac (OpenAI API + MCP)                                   |
+| Hermes Agent · Claude Code · Codex · Cursor · Open WebUI · Antigravity      |
++--------------------------------------+--------------------------------------+
+                                       | http://127.0.0.1:18080/v1 (+18081 TTS)
+                                       v
++-----------------------------------------------------------------------------+
+| KOINO labstudio (SwiftUI App + Rust Daemon)                                 |
+| • Guided 5-step onboarding (Google OAuth, GPU, RAM, Model, Connectors)      |
+| • Private 0600 Secret Vault + dedicated Ed25519 SSH key (no Keychain nag)   |
+| • Unrestricted Hugging Face & Ollama Hub + VRAM guardrail calculator        |
+| • Live SSE/JSON token counters, model storage path & idle shutoff (0.00/hr) |
++--------------------------------------+--------------------------------------+
+                                       | google-colab-cli + WebSocket SSH
+                                       v
++-----------------------------------------------------------------------------+
+| Your Google Colab VM (/content/koino-labstudio or Google Drive cache)       |
+| • Automated CUDA llama-server + optional Qwen3-TTS Python microservice      |
++-----------------------------------------------------------------------------+
+```
+
+- **Zero notebook copy-pasting**: KOINO uploads [`koino_colab_server.py`](daemon/src/bootstrap/koino_colab_server.py) and [`koino_tts_server.py`](daemon/src/bootstrap/koino_tts_server.py), verifies CUDA/VRAM, downloads the official `llama.cpp` server binary and GGUF weights, and starts an authenticated server bound only to `127.0.0.1` over an encrypted SSH tunnel.
+- **Zero surprise billing**: Idle auto-stop (`10–60 min`, default `20 min`) calls `colab stop` automatically so your balance stays at **`0.00 u/h`** whenever you stop chatting. If **Auto-Wake** is enabled, the next API request from Hermes/Cursor wakes the GPU back up automatically.
 
 ---
 
 ## Screenshots
 
-| Guided Setup · Google Auth | GPU, Memory & Automated Python | AI Gateway & Telemetry |
+| Guided Setup · Google Auth | GPU, Memory & Automated Python | Open HF & Ollama Model Hub |
 | :---: | :---: | :---: |
-| ![Google Auth](dist/screenshots/01-onboarding-google-auth.png) | ![GPU & Memory](dist/screenshots/02-onboarding-gpu-memory.png) | ![Gateway](dist/screenshots/04-gateway-dark-en.png) |
+| ![Google Auth](dist/screenshots/01-onboarding-google-auth.png) | ![GPU & Memory](dist/screenshots/02-onboarding-gpu-memory.png) | ![Models Hub](dist/screenshots/03-onboarding-models-hub.png) |
+
+| AI Gateway & Live Telemetry | AI Agent Connectors |
+| :---: | :---: |
+| ![Gateway](dist/screenshots/04-gateway-dark-en.png) | ![Connectors](dist/screenshots/05-connectors-fr.png) |
 
 ---
 
-## Quick Start (macOS 14+)
+## Installation & One-Time macOS Permissions
 
 ### Option A: Build from Source
 ```bash
@@ -44,54 +84,100 @@ cd koino-labstudio
 open "dist/staging/KOINO labstudio.app"
 ```
 
-### Option B: Downloaded `.dmg` (Ad-Hoc Signed)
-KOINO labstudio is distributed free under the MIT license without an Apple Developer notarization fee. If macOS Gatekeeper warns on first launch after dragging `KOINO labstudio.app` into `/Applications`:
-
+### Option B: Downloaded `.dmg` (Free Open Source — No Apple Developer Tax)
+After dragging `KOINO labstudio.app` into `/Applications`, run once to clear macOS quarantine on an ad-hoc signed open-source binary:
 ```bash
 xattr -cr "/Applications/KOINO labstudio.app"
 open "/Applications/KOINO labstudio.app"
 ```
 
----
-
-## Google Colab Account & Terms
-
-- Google requires each user to sign in with **their own** Google account via official OAuth (`colab --auth oauth2 usage`).
-- Creating a Google account and managing Colab Pro / compute units takes place on [Google Colab](https://colab.research.google.com/signup). KOINO automates provisioning only after you authorize your own account.
-- KOINO labstudio is an independent MIT project built on top of [`googlecolab/google-colab-cli`](https://github.com/googlecolab/google-colab-cli) and [`googlecolab/colab-mcp`](https://github.com/googlecolab/colab-mcp) and is not affiliated with Google LLC. You are responsible for complying with Google Colab's Terms of Service.
-
----
-
-## Architecture
-
-```text
-+-------------------------------------------------------------------------+
-| AI Clients (127.0.0.1 OpenAI API / MCP)                                 |
-| Hermes Agent · Cursor · Open WebUI · Claude Code · Antigravity · SDKs   |
-+------------------------------------+------------------------------------+
-                                     | http://127.0.0.1:18080/v1 (+18081)
-                                     v
-+-------------------------------------------------------------------------+
-| KOINO labstudio (SwiftUI App + Zero-Dependency Rust Daemon)             |
-| • Google OAuth & compute balance monitoring (zero GPU read-only polls)  |
-| • Unrestricted HF & Ollama model search + VRAM guardrail calculator     |
-| • Live SSE/JSON token telemetry & idle auto-stop watchdog (0.00 u/h)    |
-+------------------------------------+------------------------------------+
-                                     | colab-cli + WebSocket SSH Tunnel
-                                     v
-+-------------------------------------------------------------------------+
-| User's Google Colab VM (/content/koino-labstudio)                       |
-| • Automated CUDA llama.cpp server + optional Qwen3-TTS Python service   |
-+-------------------------------------------------------------------------+
-```
+### Why macOS Prompts for Permissions — and How KOINO Makes Them One-Time Only
+Starting in `v1.2.0`, KOINO prevents repeated macOS Keychain & password dialogs:
+1. **Google Colab OAuth (`google-colab-cli`)**: On your very first Sign-In, macOS Keychain may ask permission for Python/`colab` to access the `google-colab-cli` item. Click **"Always Allow"** (*Toujours autoriser*) **once**. KOINO no longer polls `colab usage` when idle, so background checks never spam Keychain dialogs.
+2. **Private `0600` Secret Vault (Zero Keychain Nag)**: Optional Hugging Face tokens (`hf_...`) and local gateway keys (`gateway.key`) are stored inside `~/Library/Application Support/KOINO labstudio/secrets/` with strict `0700`/`0600` permissions — avoiding repeated macOS password prompts across app updates.
+3. **Dedicated SSH Identity (`koino_ed25519`)**: Auto-generated once inside KOINO's data folder with `IdentitiesOnly=yes` and no passphrase prompt.
+4. **Optional Stable Local Certificate for Developers**: If you rebuild KOINO from source frequently, run once:
+   ```bash
+   ./scripts/setup_local_cert.sh
+   ./scripts/build.sh
+   ```
+   `build.sh` automatically detects `"KOINO Labstudio Local"` so macOS keeps your granted permissions across updates instead of treating each ad-hoc build as a brand-new binary.
 
 ---
 
-## Development & Tests
+## How to Configure GPU, Memory, Models & Cache
+
+Inside the **Guided Setup Wizard** (or anytime in the **GPU & Models** and **System** tabs):
+
+### 1. Execution Mode & GPU Hardware
+| Hardware | VRAM | High-RAM | Best Models | Typical Use |
+| :--- | :--- | :--- | :--- | :--- |
+| **CPU** | System RAM | Optional | `1B–4B` Q4 | Free tier tests & lightweight tasks |
+| **T4** | 16 GB | Yes | `7B–14B` (`IQ4_XS` / `Q4_K_M`) | Best value (~1.3 u/h) for daily agents |
+| **L4 / G4** | 24 GB | Fixed | `14B Q6_K`, `24B–32B Q4` | Fast coding & long 64K contexts |
+| **A100** | 40 GB | Yes | `32B Q6/Q8`, `70B Q3/IQ4` | Heavy multi-agent & 128K context |
+| **H100** | 80 GB | Yes | `70B+ Q6/Q8` + TTS | Maximum precision & speed |
+
+KOINO calculates **Weights + KV Cache (`8K–128K`) + Optional Voice TTS** in real time and automatically enables Q4/Q8 KV-cache quantization and YaRN RoPE scaling so sessions don't crash with Out-Of-Memory errors.
+
+### 2. Unrestricted Model Selection (Hugging Face & Ollama)
+- **Live Search**: Search **all** public Hugging Face models (`filter=gguf` toggle on/off) or `ollama.com` (official `/library/...` + community namespaces like `huihui_ai/...`), including `abliterated`, `uncensored`, coding, and reasoning variants.
+- **Any Repo or URL**: Paste any `owner/repo` or `https://huggingface.co/...` URL directly, click **Inspect Files & Quantizations**, inspect exact `.gguf` byte sizes, and click **Use on Colab** (or **Download to Mac**).
+- **Gated Models**: Add your optional `hf_...` token in **System → Hugging Face Token** (stored in the `0600` vault) to access gated weights like Llama or Mistral releases.
+- **Google Drive Model Cache (Optional)**: Enable **Cache GGUF models on Google Drive** in **GPU & Models** to mount `/content/drive/MyDrive/KOINO-labstudio` so multi-gigabyte weights stay cached across Colab restarts.
+
+### 3. Idle Protection & Auto-Wake (**System** Tab)
+- **Idle Auto-Stop Timeout**: `10`, `20`, `30`, or `60 min` — stops Colab automatically at `0.00 u/h`.
+- **Auto-Wake on API Request**: Toggle on/off depending on whether you want incoming API calls from Hermes/Cursor to boot a sleeping Colab GPU automatically.
+
+---
+
+## Ask an AI Assistant to Connect Everything for You
+
+Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**, **Codex**, **Cursor**, or **Antigravity** and paste one of the ready-made prompts below (also available via 1-click copy buttons inside **Connectors** in the app):
+
+### Connect Hermes Agent (Copy & Paste to Your AI)
+> *"Connect my Hermes Agent to my local KOINO labstudio gateway: configure provider `koino-colab` in `~/.hermes/config.yaml` with `base_url=http://127.0.0.1:18080/v1`, `tts_url=http://127.0.0.1:18081/v1`, and `model=koino-llm` (use the API key from `~/Library/Application Support/KOINO labstudio/gateway.key` if needed), then run a quick test to verify Hermes responds through KOINO."*
+
+### Connect Claude Code / Antigravity / Windsurf (Copy & Paste to Your AI)
+> *"Connect my AI coding assistant to Google Colab through KOINO labstudio: register Google's official `colab-mcp` server (`claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp`, or add it to `mcpServers` JSON), check `colab usage`, and test the local OpenAI endpoint `http://127.0.0.1:18080/v1`."*
+
+### Connect Codex / Cursor / Open WebUI / Python SDK (Copy & Paste to Your AI)
+> *"Configure my AI tool (Codex, Cursor, Continue, or Open WebUI) to use my local KOINO labstudio OpenAI endpoint at `http://127.0.0.1:18080/v1` with the active model configured in `~/Library/Application Support/KOINO labstudio/config.json` and the local API key from `~/Library/Application Support/KOINO labstudio/gateway.key`."*
+
+---
+
+## Manual Connector Reference
+
+| Client | Protocol | Endpoint / Setup |
+| :--- | :--- | :--- |
+| **Hermes Agent** | Local OpenAI API + TTS | Click **Auto-Configure** in **Connectors** (`~/.hermes/config.yaml`, backed up to `.koino.bak`) |
+| **Claude Code** | MCP (`googlecolab/colab-mcp`) | Click **Auto-Configure** or run `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` |
+| **Antigravity / Gemini CLI / Windsurf** | MCP (`mcpServers` JSON) | Copy the `mcpServers` JSON block from **Connectors** |
+| **Codex / Cursor / Open WebUI / Continue / SDK** | OpenAI REST API | Base URL: `http://127.0.0.1:18080/v1` · Click **Copy Local API Key** in **Connectors** |
+| **ChatGPT (Cloud)** | Remote HTTPS MCP | Requires a public `https://` tunnel (e.g. Cloudflare Tunnel) pointing to your MCP endpoint — never bare `127.0.0.1` |
+
+---
+
+## Testing, Security & Roadmap
+
+Run the full 5-stage local test suite (Rust daemon unit/integration tests, Python bootstrap tests, Swift 6 contract tests, isolated `--no-colab` daemon E2E smoke test, and zero-secret hygiene audit):
 
 ```bash
-./scripts/run_tests.sh     # Rust unit tests + Swift 6 tests + hygiene scan
-./scripts/package_dmg.sh   # Build release .dmg in dist/
+./scripts/run_tests.sh     # 15 Rust tests + 4 Python tests + 7 Swift tests + E2E smoke + hygiene scan
+./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.2.0-arm64.dmg
 ```
 
-Licensed under the [MIT License](LICENSE).
+### Ideas to Improve KOINO labstudio Next (`v1.3+`)
+- Multi-part / sharded GGUF auto-join (`-00001-of-00003.gguf`) for 70B+ models on A100/H100.
+- Built-in one-click Cloudflare Tunnel lifecycle toggle for remote ChatGPT MCP access.
+- Saved hardware/model switch profiles in the menu bar (`Fast T4`, `Heavy L4 Coder`, `Offline Mac`).
+- Live streaming logs viewer inside the Dashboard during initial multi-gigabyte model downloads.
+
+---
+
+## Google Colab Terms & MIT License
+
+- Each user signs into **their own** Google account via official OAuth (`google-colab-cli`) and uses their own Colab compute units.
+- KOINO labstudio is an independent open-source project built on [`googlecolab/google-colab-cli`](https://github.com/googlecolab/google-colab-cli) and [`googlecolab/colab-mcp`](https://github.com/googlecolab/colab-mcp) and is not affiliated with Google LLC. Users remain responsible for complying with Google Colab's Terms of Service.
+- Released under the [MIT License](LICENSE).

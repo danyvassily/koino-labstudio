@@ -43,6 +43,7 @@ struct DaemonConfig: Codable, Equatable {
     var modelVramGb: Double
     var enableTts: Bool
     var ttsModel: String
+    var useDriveCache: Bool
     var idleTimeoutSeconds: Int
     var autoWake: Bool
     var llmListenPort: Int
@@ -66,6 +67,7 @@ struct DaemonConfig: Codable, Equatable {
         case modelVramGb = "model_vram_gb"
         case enableTts = "enable_tts"
         case ttsModel = "tts_model"
+        case useDriveCache = "use_drive_cache"
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case autoWake = "auto_wake"
         case llmListenPort = "llm_listen_port"
@@ -149,6 +151,8 @@ struct PrerequisiteStatusInfo: Codable, Equatable {
     var claudeMcpReady: Bool
     var googleAuthenticated: Bool
     var hfTokenPresent: Bool
+    var sshKeyReady: Bool
+    var secretVaultReady: Bool
     var colabCliVersion: String
 
     enum CodingKeys: String, CodingKey {
@@ -162,6 +166,8 @@ struct PrerequisiteStatusInfo: Codable, Equatable {
         case claudeMcpReady = "claude_mcp_ready"
         case googleAuthenticated = "google_authenticated"
         case hfTokenPresent = "hf_token_present"
+        case sshKeyReady = "ssh_key_ready"
+        case secretVaultReady = "secret_vault_ready"
         case colabCliVersion = "colab_cli_version"
     }
 }

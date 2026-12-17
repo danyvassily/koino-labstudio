@@ -107,9 +107,25 @@ enum L10n {
         case "sys.theme": return isFr ? "Apparence" : "Appearance"
         case "sys.rerun": return isFr ? "Relancer l’assistant de configuration" : "Re-run Guided Setup Wizard"
         case "sys.hf": return isFr ? "Jeton Hugging Face (modèles privés / gated)" : "Hugging Face Token (optional, for gated models)"
-        case "sys.save": return isFr ? "Enregistrer dans Trousseau" : "Save to Keychain"
+        case "sys.save": return isFr ? "Enregistrer (Coffre 0600)" : "Save (0600 Vault)"
         case "sys.idle": return isFr ? "Arrêt automatique si inactif" : "Idle Auto-Stop Timeout"
         case "sys.wake": return isFr ? "Réveil automatique sur requête API" : "Auto-Wake GPU on API Request"
+        case "sys.perm.title": return isFr ? "Autorisations macOS (Configuration unique)" : "macOS Authorizations (One-Time Setup)"
+        case "sys.perm.body": return isFr
+            ? "KOINO stocke vos jetons dans un coffre local 0600 (sans popup Trousseau répétitif) et gère sa propre clé SSH Ed25519. Lors de la 1re connexion Google Colab, cliquez sur « Toujours autoriser » une seule fois. Pour garder une signature fixe après recompilation, lancez ./scripts/setup_local_cert.sh."
+            : "KOINO stores secrets in a private 0600 vault (no repeated Keychain prompts) and uses a dedicated Ed25519 SSH key. Click 'Always Allow' ONCE on your first Google Colab OAuth prompt. Run ./scripts/setup_local_cert.sh to keep a stable local signing identity across rebuilds."
+        case "auth.macos.title": return isFr ? "Autorisations macOS uniques — fini les mots de passe à répétition" : "One-Time macOS Permissions — Zero Repeated Prompts"
+        case "auth.macos.body": return isFr
+            ? "Si macOS demande l’accès Trousseau lors de la connexion Google, cliquez une seule fois sur « Toujours autoriser ». Les jetons HF et clés SSH de KOINO restent dans son coffre privé local (0600)."
+            : "If macOS prompts for Keychain access on first Google sign-in, click 'Always Allow' once. KOINO stores SSH keys & HF tokens in its private 0600 folder without nagging for passwords."
+        case "hw.drivecache": return isFr ? "Mettre en cache les modèles sur mon Google Drive (/content/drive)" : "Cache GGUF models on Google Drive (/content/drive)"
+        case "conn.ai.title": return isFr ? "Demander à une IA de connecter KOINO automatiquement" : "Ask an AI Assistant to Connect KOINO Automatically"
+        case "conn.ai.body": return isFr
+            ? "Copie un prompt prêt à coller dans Hermes Agent, Claude Code, Codex, Cursor ou Antigravity pour qu’il configure lui-même ta connexion sans rien éditer à la main."
+            : "Copy a ready-to-paste prompt into Hermes Agent, Claude Code, Codex, Cursor, or Antigravity so the AI wires KOINO labstudio for you automatically."
+        case "conn.ai.hermes": return isFr ? "Prompt pour Hermès" : "Prompt for Hermes"
+        case "conn.ai.claude": return isFr ? "Prompt Claude Code / Antigravity" : "Prompt Claude / Antigravity"
+        case "conn.ai.universal": return isFr ? "Prompt Codex / Cursor / SDK" : "Prompt Codex / Cursor / SDK"
         case "gateway.test": return isFr ? "Tester le modèle" : "Test Model"
         case "gateway.booting": return isFr ? "Déploiement automatique sur Colab…" : "Automated Colab Boot in Progress…"
         default: return key

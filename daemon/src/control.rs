@@ -1,5 +1,5 @@
 use crate::colab_runtime;
-use crate::config::escape_json;
+use crate::config::{delete_local_secret, escape_json, save_local_secret};
 use crate::connectors;
 use crate::json_util::parse_json;
 use crate::models_hub;
@@ -36,7 +36,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             write_json(&mut stream, 200, "OK", &state.to_status_json());
         }
         ("POST", "/onboarding/refresh") => {
-            colab_runtime::inspect_prerequisites(&state);
+            colab_runtime::inspect_prerequisites(&state, true);
             connectors::refresh_connectors(&state);
             write_json(&mut stream, 200, "OK", &state.to_status_json());
         }
@@ -127,6 +127,9 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 }
                 if let Some(b) = val.get("enable_tts").and_then(|v| v.as_bool()) {
                     cfg.enable_tts = b;
+                }
+                if let Some(b) = val.get("use_drive_cache").and_then(|v| v.as_bool()) {
+                    cfg.use_drive_cache = b;
                 }
                 if let Some(s) = val.get("tts_model").and_then(|v| v.as_str())
                     && !s.trim().is_empty()
@@ -238,7 +241,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
         }
         ("GET", "/models/hf/inspect") => {
             let repo = query_param(query, "repo").unwrap_or_default();
-            match models_hub::inspect_hf_repo(&repo) {
+            match models_hub::inspect_hf_repo(&state, &repo) {
                 Ok(json) => write_json(&mut stream, 200, "OK", &json),
                 Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
             }
@@ -282,7 +285,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 },
                 "claude_code" => match connectors::apply_claude_mcp_connector() {
                     Ok(msg) => {
-                        colab_runtime::inspect_prerequisites(&state);
+                        colab_runtime::inspect_prerequisites(&state, false);
                         connectors::refresh_connectors(&state);
                         state.push_log(&msg);
                         write_json(&mut stream, 200, "OK", &format!("{{\"ok\":true,\"message\":\"{}\"}}", escape_json(&msg)));
@@ -294,6 +297,33 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
         }
         ("POST", "/connectors/reveal-key") => {
             write_json(&mut stream, 200, "OK", &format!("{{\"api_key\":\"{}\"}}", escape_json(&state.gateway_key)));
+        }
+        ("POST", "/secrets/hf-token") => {
+            let val = parse_json(&body)
+                .ok()
+                .and_then(|v| v.get("value").and_then(|s| s.as_str()).map(|s| s.trim().to_string()))
+                .unwrap_or_default();
+            if val.is_empty() {
+                delete_local_secret(&state.data_dir, "hf_token");
+                colab_runtime::inspect_prerequisites(&state, false);
+                state.push_log("Removed Hugging Face token from private 0600 vault.");
+                write_json(&mut stream, 200, "OK", &state.to_status_json());
+            } else {
+                match save_local_secret(&state.data_dir, "hf_token", &val) {
+                    Ok(()) => {
+                        colab_runtime::inspect_prerequisites(&state, false);
+                        state.push_log("Saved Hugging Face token in private 0600 vault (no Keychain nag).");
+                        write_json(&mut stream, 200, "OK", &state.to_status_json());
+                    }
+                    Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e.to_string()))),
+                }
+            }
+        }
+        ("DELETE", "/secrets/hf-token") => {
+            delete_local_secret(&state.data_dir, "hf_token");
+            colab_runtime::inspect_prerequisites(&state, false);
+            state.push_log("Removed Hugging Face token from private 0600 vault.");
+            write_json(&mut stream, 200, "OK", &state.to_status_json());
         }
         ("POST", "/system/launchd") => {
             let enabled = parse_json(&body).ok().and_then(|v| v.get("enabled").and_then(|b| b.as_bool())).unwrap_or(false);

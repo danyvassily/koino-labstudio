@@ -228,6 +228,12 @@ struct OnboardingWizardView: View {
                 .padding(10)
                 .studioPlate(radius: 10)
             }
+
+            explainCard(
+                icon: "checkmark.shield.fill",
+                title: L10n.t("auth.macos.title", lang),
+                body: L10n.t("auth.macos.body", lang)
+            )
         }
     }
 
@@ -324,6 +330,19 @@ struct OnboardingWizardView: View {
             }
             .padding(12)
             .studioPlate(radius: 11)
+
+            if cfg?.executionMode != "mac_local" {
+                Toggle(L10n.t("hw.drivecache", lang), isOn: Binding(
+                    get: { cfg?.useDriveCache ?? false },
+                    set: { val in Task { await controller.updateConfig(["use_drive_cache": val]) } }
+                ))
+                .toggleStyle(.switch)
+                .font(.system(size: 12.5))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .studioPlate(radius: 10)
+            }
 
             if let fit {
                 vramBanner(fit)
