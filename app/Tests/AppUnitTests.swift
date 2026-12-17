@@ -65,7 +65,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.3.0",
+          "version": "1.4.0",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -165,7 +165,7 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.3.0",
+        guard decoded.version == "1.4.0",
               decoded.config.useDriveCache,
               decoded.prerequisites.sshKeyReady,
               decoded.prerequisites.secretVaultReady,
@@ -263,7 +263,10 @@ struct AppUnitTests {
         let claude = ctrl.buildAiConnectPrompt(target: "claude")
         let codex = ctrl.buildAiConnectPrompt(target: "codex")
         guard hermes.contains("koino-colab"),
+              hermes.contains("koino"),
+              claude.contains("koino-labstudio"),
               claude.contains("colab-mcp"),
+              codex.contains("koino"),
               codex.contains("gateway.key") else {
             throw TestErr("AI connect prompts missing required endpoints")
         }

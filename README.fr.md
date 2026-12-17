@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-blue.svg" alt="Licence MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.3.0-8b7cff" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/Version-1.4.0-8b7cff" alt="Version 1.4.0" />
   <img src="https://img.shields.io/badge/Plateforme-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.md"><strong>🇬🇧 Read English documentation (README.md)</strong></a>
 </p>
@@ -125,6 +125,13 @@ KOINO calcule en temps réel **Poids + Cache KV (`8K–128K`) + Voix TTS** pour 
 
 Vous pouvez demander directement à votre IA (**Hermes Agent**, **Claude Code**, **Codex**, **Cursor** ou **Antigravity**) de connecter et vérifier KOINO à votre place ! Dans l’onglet **Connecteurs** de l’app, 3 boutons copient ces prompts en 1 clic :
 
+### Serveur MCP intégré (`koino --mcp`) & CLI (`koino`)
+En complément de `colab-mcp`, le binaire `koino-labstudio-daemon` intègre un **serveur MCP JSON-RPC 2.0 (stdio)** et une **CLI `koino`** sans aucune dépendance externe pour permettre aux IA (**Claude Code, Antigravity, Codex, Cursor, Hermès**) de paramétrer KOINO pour l’utilisateur :
+- **Installation en 1 clic** : onglet **Connecteurs → KOINO Control MCP & CLI → Configurer en 1 clic** (ou `koino-labstudio-daemon install-cli`) pour installer `~/.local/bin/koino` et enregistrer `koino-labstudio` dans Claude Code.
+- **10 outils MCP (`koino --mcp`)** : `koino_status`, `koino_search_models`, `koino_inspect_repo`, `koino_check_vram`, `koino_configure`, `koino_apply_connector`, `koino_start_runtime` *(exige explicitement `confirmed: true` pour tout GPU Colab facturable)*, `koino_stop_runtime`, `koino_test_inference`, `koino_open_notebook`.
+- **Commandes CLI** : `koino status [--json]`, `koino search <requête>`, `koino inspect <owner/repo>`, `koino vram [--gpu T4]`, `koino configure --gpu T4 --ctx 32768`, `koino connect <hermes|claude_code|koino_mcp>`, `koino start --confirm`, `koino stop`, `koino test`, `koino notebook`.
+- **Sécurité garantie** : aucun jeton (`hf_token`) ni clé brute (`gateway.key`) n’est jamais exposé par le MCP ou la CLI.
+
 ### Pour connecter **Hermes Agent** *(à coller dans votre IA / terminal agent)*
 > *« Connecte mon Hermes Agent à mon instance locale KOINO labstudio : ajoute ou configure le provider `koino-colab` dans `~/.hermes/config.yaml` avec `base_url=http://127.0.0.1:18080/v1`, `tts_url=http://127.0.0.1:18081/v1` et `model=koino-llm` (lis la clé locale dans `~/Library/Application Support/KOINO labstudio/gateway.key` si nécessaire), puis vérifie avec un message test que Hermès répond bien via KOINO. »*
 
@@ -141,7 +148,7 @@ Vous pouvez demander directement à votre IA (**Hermes Agent**, **Claude Code**,
 | Outil IA | Protocole | Configuration rapide |
 | :--- | :--- | :--- |
 | **Hermes Agent** | OpenAI local + Voix TTS | Bouton **Configurer en 1 clic** dans **Connecteurs** (`~/.hermes/config.yaml` sauvegardé en `.koino.bak`) |
-| **Claude Code** | MCP (`googlecolab/colab-mcp`) | Bouton **Configurer en 1 clic** ou `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` |
+| **Claude Code** | MCP (`koino-labstudio` + `colab-mcp`) | Bouton **Configurer en 1 clic** sur **KOINO Control MCP & CLI** et **Claude Code** |
 | **Antigravity / Gemini CLI / Windsurf** | MCP (`mcpServers`) | Bouton **Copier config** sur la carte MCP dans **Connecteurs** |
 | **Codex / Cursor / Open WebUI / SDK** | API REST OpenAI | URL : `http://127.0.0.1:18080/v1` + bouton **Copier la clé API locale** |
 | **ChatGPT (Web/Cloud)** | MCP HTTPS distant | Exige une URL publique `https://` (ex. Cloudflare Tunnel) — jamais `127.0.0.1` en direct |
@@ -151,8 +158,8 @@ Vous pouvez demander directement à votre IA (**Hermes Agent**, **Claude Code**,
 ## Tests, sécurité & pistes d’amélioration
 
 ```bash
-./scripts/run_tests.sh     # Tests Rust + Python + Swift 6 + Smoke E2E + Audit zéro-secret
-./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.3.0-arm64.dmg
+./scripts/run_tests.sh     # Tests Rust + Python + Swift 6 + Smoke MCP/CLI + Audit zéro-secret
+./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.4.0-arm64.dmg
 ```
 
 ### Prochaines pistes d’amélioration (`v1.4+`)

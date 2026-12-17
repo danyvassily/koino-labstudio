@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.3.0-8b7cff" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/Version-1.4.0-8b7cff" alt="Version 1.4.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
@@ -138,6 +138,13 @@ KOINO calculates **Weights + KV Cache (`8K–128K`) + Optional Voice TTS** in re
 
 Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**, **Codex**, **Cursor**, or **Antigravity** and paste one of the ready-made prompts below (also available via 1-click copy buttons inside **Connectors** in the app):
 
+### Built-in KOINO Control MCP (`koino --mcp`) & CLI (`koino`)
+In addition to Google's `colab-mcp`, `koino-labstudio-daemon` embeds a zero-dependency **JSON-RPC 2.0 MCP stdio server** and **CLI** so AI agents (**Claude Code, Antigravity, Codex, Cursor, Hermes**) can configure KOINO safely on your behalf:
+- **1-Click Install**: Open **Connectors → KOINO Control MCP & CLI → Auto-Configure** (or run `koino-labstudio-daemon install-cli`) to link `~/.local/bin/koino` and register `koino-labstudio` in Claude Code.
+- **10 MCP Tools (`koino --mcp`)**: `koino_status`, `koino_search_models`, `koino_inspect_repo`, `koino_check_vram`, `koino_configure`, `koino_apply_connector`, `koino_start_runtime` *(requires explicit `confirmed: true` for billable GPUs)*, `koino_stop_runtime`, `koino_test_inference`, `koino_open_notebook`.
+- **CLI Subcommands**: `koino status [--json]`, `koino search <query>`, `koino inspect <owner/repo>`, `koino vram [--gpu T4]`, `koino configure --gpu T4 --ctx 32768`, `koino connect <hermes|claude_code|koino_mcp>`, `koino start --confirm`, `koino stop`, `koino test`, `koino notebook`.
+- **Safety First**: MCP and CLI never return raw `gateway.key` or `hf_token` secrets.
+
 ### Connect Hermes Agent (Copy & Paste to Your AI)
 > *"Connect my Hermes Agent to my local KOINO labstudio gateway: configure provider `koino-colab` in `~/.hermes/config.yaml` with `base_url=http://127.0.0.1:18080/v1`, `tts_url=http://127.0.0.1:18081/v1`, and `model=koino-llm` (use the API key from `~/Library/Application Support/KOINO labstudio/gateway.key` if needed), then run a quick test to verify Hermes responds through KOINO."*
 
@@ -154,7 +161,7 @@ Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**
 | Client | Protocol | Endpoint / Setup |
 | :--- | :--- | :--- |
 | **Hermes Agent** | Local OpenAI API + TTS | Click **Auto-Configure** in **Connectors** (`~/.hermes/config.yaml`, backed up to `.koino.bak`) |
-| **Claude Code** | MCP (`googlecolab/colab-mcp`) | Click **Auto-Configure** or run `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` |
+| **Claude Code** | MCP (`koino-labstudio` + `colab-mcp`) | Click **Auto-Configure** on **KOINO Control MCP & CLI** & **Claude Code** cards |
 | **Antigravity / Gemini CLI / Windsurf** | MCP (`mcpServers` JSON) | Copy the `mcpServers` JSON block from **Connectors** |
 | **Codex / Cursor / Open WebUI / Continue / SDK** | OpenAI REST API | Base URL: `http://127.0.0.1:18080/v1` · Click **Copy Local API Key** in **Connectors** |
 | **ChatGPT (Cloud)** | Remote HTTPS MCP | Requires a public `https://` tunnel (e.g. Cloudflare Tunnel) pointing to your MCP endpoint — never bare `127.0.0.1` |
@@ -166,8 +173,8 @@ Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**
 Run the full 5-stage local test suite (Rust daemon unit/integration tests, Python bootstrap tests, Swift 6 contract tests, isolated `--no-colab` daemon E2E smoke test, and zero-secret hygiene audit):
 
 ```bash
-./scripts/run_tests.sh     # Rust unit/integration + Python tests + Swift 6 tests + E2E smoke + hygiene scan
-./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.3.0-arm64.dmg
+./scripts/run_tests.sh     # Rust + Python + Swift 6 + MCP/CLI E2E smoke + hygiene scan
+./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.4.0-arm64.dmg
 ```
 
 ### Ideas to Improve KOINO labstudio Next (`v1.4+`)

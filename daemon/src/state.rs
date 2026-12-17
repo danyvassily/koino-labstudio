@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAEMON_VERSION: &str = "1.3.0";
+pub const DAEMON_VERSION: &str = "1.4.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {

@@ -25,6 +25,7 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str, prereqs: &Prerequisi
 
     let claude_installed = prereqs.claude_installed;
     let claude_mcp_ready = prereqs.claude_mcp_ready;
+    let koino_cli_installed = home_dir().join(".local/bin/koino").exists() || find_binary("koino").is_some();
 
     let mcp_url = cfg.remote_mcp_url.clone().unwrap_or_default();
     let chatgpt_ready = mcp_url.starts_with("https://");
@@ -51,6 +52,11 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str, prereqs: &Prerequisi
     let antigravity_mcp_json = concat!(
         "{\n",
         "  \"mcpServers\": {\n",
+        "    \"koino-labstudio\": {\n",
+        "      \"command\": \"koino\",\n",
+        "      \"args\": [\"--mcp\"],\n",
+        "      \"timeout\": 30000\n",
+        "    },\n",
         "    \"colab-mcp\": {\n",
         "      \"command\": \"uvx\",\n",
         "      \"args\": [\"git+https://github.com/googlecolab/colab-mcp\"],\n",
@@ -58,6 +64,24 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str, prereqs: &Prerequisi
         "    }\n",
         "  }\n",
         "}"
+    )
+    .to_string();
+
+    let koino_mcp_snippet = concat!(
+        "# 1. MCP Server JSON (Claude Code / Antigravity / Cursor / Windsurf):\n",
+        "{\n",
+        "  \"mcpServers\": {\n",
+        "    \"koino-labstudio\": {\n",
+        "      \"command\": \"koino\",\n",
+        "      \"args\": [\"--mcp\"]\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+        "# 2. CLI Commands (Codex / Terminal / Scripts):\n",
+        "koino status\n",
+        "koino search qwen3\n",
+        "koino configure --gpu T4 --ctx 32768\n",
+        "koino connect hermes"
     )
     .to_string();
 
@@ -88,6 +112,22 @@ pub fn build_connectors(cfg: &AppConfig, gateway_key: &str, prereqs: &Prerequisi
             summary_en: "Direct OpenAI-compatible local gateway routing Hermes text & voice through your Colab GPU with automatic idle wake.".to_string(),
             summary_fr: "Passerelle OpenAI locale dédiée routant Hermès (texte & voix) vers votre GPU Colab avec réveil automatique.".to_string(),
             snippet: hermes_snippet,
+            can_auto_configure: true,
+        },
+        ConnectorInfo {
+            id: "koino_mcp".to_string(),
+            name: "KOINO Control MCP & CLI".to_string(),
+            kind: "mcp_local".to_string(),
+            ready: koino_cli_installed,
+            status_label: if koino_cli_installed {
+                "CLI & MCP Ready".to_string()
+            } else {
+                "Install CLI & MCP".to_string()
+            },
+            endpoint: "koino --mcp".to_string(),
+            summary_en: "Built-in stdio MCP server & CLI so AI agents (Claude Code, Antigravity, Codex, Cursor, Hermes) can inspect VRAM, pick GGUF models, configure KOINO, and troubleshoot for you.".to_string(),
+            summary_fr: "Serveur MCP stdio & CLI intégrés permettant aux agents IA (Claude Code, Antigravity, Codex, Cursor, Hermès) de régler KOINO, vérifier la VRAM et choisir les modèles pour vous.".to_string(),
+            snippet: koino_mcp_snippet,
             can_auto_configure: true,
         },
         ConnectorInfo {
@@ -215,4 +255,38 @@ pub fn apply_claude_mcp_connector() -> Result<String, String> {
         return Err(stderr.trim().to_string());
     }
     Ok("Registered colab-mcp in Claude Code cleanly.".to_string())
+}
+
+pub fn apply_koino_mcp_connector() -> Result<String, String> {
+    let link_path = crate::mcp_cli::install_koino_cli_symlink()?;
+    let mut note = format!("Installed `koino` CLI & MCP command at {}", link_path.display());
+
+    if let Some(claude) = find_binary("claude") {
+        let out = Command::new(claude)
+            .env("PATH", augmented_path())
+            .args([
+                "mcp",
+                "add",
+                "--scope",
+                "user",
+                "koino-labstudio",
+                "--",
+                link_path.to_str().unwrap_or("koino"),
+                "--mcp",
+            ])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                note.push_str(" and registered `koino-labstudio` MCP in Claude Code.");
+            }
+            Ok(o) => {
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                if stderr.contains("already exists") {
+                    note.push_str(" (`koino-labstudio` MCP already registered in Claude Code).");
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(note)
 }

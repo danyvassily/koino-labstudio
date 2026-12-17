@@ -316,6 +316,15 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                     }
                     Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
                 },
+                "koino_mcp" => match connectors::apply_koino_mcp_connector() {
+                    Ok(msg) => {
+                        colab_runtime::inspect_prerequisites(&state, false);
+                        connectors::refresh_connectors(&state);
+                        state.push_log(&msg);
+                        write_json(&mut stream, 200, "OK", &format!("{{\"ok\":true,\"message\":\"{}\"}}", escape_json(&msg)));
+                    }
+                    Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e))),
+                },
                 _ => write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Unsupported auto-configure connector\"}"),
             }
         }

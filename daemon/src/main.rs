@@ -3,6 +3,7 @@ mod config;
 mod connectors;
 mod control;
 mod json_util;
+mod mcp_cli;
 mod models_hub;
 mod presets;
 mod proxy;
@@ -26,6 +27,11 @@ const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 
 fn main() {
+    let cli_args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = mcp_cli::try_run_cli(&cli_args) {
+        std::process::exit(code);
+    }
+
     let mut cfg_override: Option<PathBuf> = None;
     let mut no_colab = false;
     let mut control_port_override: Option<u16> = None;
@@ -272,6 +278,10 @@ mod tests {
         let chatgpt = list.iter().find(|c| c.id == "chatgpt").unwrap();
         assert!(chatgpt.snippet.contains("18280"));
 
+        let koino_mcp = list.iter().find(|c| c.id == "koino_mcp").unwrap();
+        assert!(koino_mcp.can_auto_configure);
+        assert!(koino_mcp.snippet.contains("koino"));
+
         let merged = connectors::merge_hermes_yaml("existing_key: preserve_me\n", &cfg, "sk-koino-demo");
         assert!(merged.contains("existing_key: preserve_me"));
         assert!(merged.contains("127.0.0.1:18280/v1"));
@@ -503,6 +513,103 @@ mod tests {
         let (st, dir) = isolated_state("nb");
         let url = colab_runtime::resolve_colab_notebook_url(&st);
         assert_eq!(url, "https://colab.research.google.com/");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mcp_stdio_protocol_tools_and_safety_gate() {
+        let (st, dir) = isolated_state("mcp");
+        let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
+
+        let init_resp = mcp_cli::handle_mcp_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, ctrl_port).unwrap();
+        assert!(init_resp.contains("\"koino-labstudio\""));
+        assert!(init_resp.contains(state::DAEMON_VERSION));
+
+        assert!(mcp_cli::handle_mcp_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, ctrl_port).is_none());
+
+        let tools_resp = mcp_cli::handle_mcp_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, ctrl_port).unwrap();
+        for tool in [
+            "koino_status",
+            "koino_search_models",
+            "koino_inspect_repo",
+            "koino_check_vram",
+            "koino_configure",
+            "koino_apply_connector",
+            "koino_start_runtime",
+            "koino_stop_runtime",
+            "koino_test_inference",
+            "koino_open_notebook",
+        ] {
+            assert!(tools_resp.contains(tool), "missing MCP tool {tool}");
+        }
+
+        let st_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"koino_status","arguments":{}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(st_resp.contains("\"isError\":false"));
+        assert!(st_resp.contains(state::DAEMON_VERSION));
+        assert!(st_resp.contains("hf_token_present"));
+        assert!(!st_resp.contains("sk-koino-testkey123456"));
+
+        let vram_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"koino_check_vram","arguments":{"gpu_type":"L4","model_vram_gb":17.8,"context_length":32768,"enable_tts":false}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(vram_resp.contains("\"isError\":false"));
+
+        let cfg_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"koino_configure","arguments":{"gpu_type":"L4","context_length":65536}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(cfg_resp.contains("\"isError\":false"));
+        let persisted = AppConfig::load_or_create(&st.config_path);
+        assert_eq!(persisted.gpu_type, "L4");
+        assert_eq!(persisted.context_length, 65536);
+
+        let unconf_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"koino_start_runtime","arguments":{"confirmed":false}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(unconf_resp.contains("\"isError\":true"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cli_commands_work_against_control_server() {
+        let (st, dir) = isolated_state("cli");
+        let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
+        let port_s = ctrl_port.to_string();
+
+        let (c_st, out_st, _) = mcp_cli::run_cli_command(&["status".into(), "--port".into(), port_s.clone(), "--json".into()]);
+        assert_eq!(c_st, 0);
+        assert!(out_st.contains(state::DAEMON_VERSION));
+
+        let (c_vr, out_vr, _) = mcp_cli::run_cli_command(&["vram".into(), "--port".into(), port_s.clone(), "--gpu".into(), "T4".into()]);
+        assert_eq!(c_vr, 0);
+        assert!(out_vr.contains("available_vram_gb"));
+
+        let (c_cf, _, _) = mcp_cli::run_cli_command(&[
+            "configure".into(),
+            "--port".into(),
+            port_s.clone(),
+            "--gpu".into(),
+            "A100".into(),
+            "--ctx".into(),
+            "131072".into(),
+        ]);
+        assert_eq!(c_cf, 0);
+        assert_eq!(AppConfig::load_or_create(&st.config_path).gpu_type, "A100");
+
+        let (c_start, _, err_start) = mcp_cli::run_cli_command(&["start".into(), "--port".into(), port_s]);
+        assert_ne!(c_start, 0);
+        assert!(err_start.contains("confirmation"));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

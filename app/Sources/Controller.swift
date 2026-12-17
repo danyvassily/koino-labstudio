@@ -376,16 +376,16 @@ final class StudioController {
         switch target {
         case "hermes":
             return lang == "fr"
-                ? "Connecte mon Hermes Agent à mon instance locale KOINO labstudio : ajoute ou configure le provider 'koino-colab' dans ~/.hermes/config.yaml avec base_url=\(gw), tts_url=\(tts) et model=\(model), puis exécute un test simple pour vérifier que Hermès répond via KOINO."
-                : "Connect my Hermes Agent to my local KOINO labstudio gateway: configure provider 'koino-colab' in ~/.hermes/config.yaml with base_url=\(gw), tts_url=\(tts), and model=\(model), then verify with a quick test chat."
+                ? "Connecte mon Hermes Agent à mon instance locale KOINO labstudio : si la CLI `koino` est installée, exécute `koino status` et `koino connect hermes` (sinon configure le provider 'koino-colab' dans ~/.hermes/config.yaml avec base_url=\(gw), tts_url=\(tts) et model=\(model)), puis vérifie que Hermès répond via KOINO."
+                : "Connect my Hermes Agent to my local KOINO labstudio gateway: if the `koino` CLI is available, run `koino status` and `koino connect hermes` (otherwise configure provider 'koino-colab' in ~/.hermes/config.yaml with base_url=\(gw), tts_url=\(tts), and model=\(model)), then verify with a quick test chat."
         case "claude":
             return lang == "fr"
-                ? "Connecte mon agent (Claude Code / Antigravity) à Google Colab via KOINO labstudio : exécute `claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` (ou ajoute `colab-mcp` dans mcpServers JSON), vérifie `colab usage` et teste l’API OpenAI locale \(gw) (modèle \(model))."
-                : "Connect my agent (Claude Code / Antigravity) to KOINO labstudio: register Google's official colab-mcp (`claude mcp add --scope user colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp` or add to mcpServers JSON) and verify the local OpenAI endpoint \(gw) with model \(model)."
+                ? "Connecte mon agent (Claude Code / Antigravity) à KOINO labstudio et Google Colab : enregistre le serveur MCP intégré `koino-labstudio` (`koino --mcp`) et `colab-mcp` (`claude mcp add --scope user koino-labstudio -- ~/.local/bin/koino --mcp` ou `koino connect koino_mcp`), vérifie `koino status` / `colab usage` et teste l’API OpenAI locale \(gw) (modèle \(model))."
+                : "Connect my agent (Claude Code / Antigravity) to KOINO labstudio and Google Colab: register both the built-in `koino-labstudio` MCP server (`koino --mcp`, e.g. `koino connect koino_mcp`) and `colab-mcp`, inspect `koino status`, and verify the local OpenAI endpoint \(gw) with model \(model)."
         default:
             return lang == "fr"
-                ? "Configure mon outil IA (Codex, Cursor, Continue ou Open WebUI) pour utiliser ma passerelle OpenAI locale KOINO labstudio : base_url=\(gw), modèle=\(model). Si une clé API est demandée, lis-la dans \"~/Library/Application Support/KOINO labstudio/gateway.key\"."
-                : "Configure my AI coding client (Codex, Cursor, Continue, or Open WebUI) to use my local KOINO labstudio OpenAI endpoint: base_url=\(gw), model=\(model). Read the local gateway API key from \"~/Library/Application Support/KOINO labstudio/gateway.key\" if required."
+                ? "Utilise la CLI `koino` (`koino status`, `koino search`, `koino configure`, `koino vram`) ou le serveur MCP `koino --mcp` pour paramétrer KOINO labstudio selon mon GPU, puis configure mon outil IA (Codex, Cursor, Continue ou Open WebUI) sur base_url=\(gw), modèle=\(model). Si une clé API est demandée, lis-la dans \"~/Library/Application Support/KOINO labstudio/gateway.key\"."
+                : "Use the built-in `koino` CLI (`koino status`, `koino search`, `koino configure`, `koino vram`) or `koino --mcp` MCP server to configure KOINO labstudio for my GPU, and configure my AI client (Codex, Cursor, Continue, or Open WebUI) to use base_url=\(gw), model=\(model). Read the local gateway API key from \"~/Library/Application Support/KOINO labstudio/gateway.key\" if required."
         }
     }
 }
