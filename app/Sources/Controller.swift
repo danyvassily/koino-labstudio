@@ -3,6 +3,13 @@ import Foundation
 import Observation
 import SwiftUI
 
+struct CatalogSearchQuery: Equatable {
+    var query: String
+    var source: String
+    var ggufOnly: Bool
+    var sort: String
+}
+
 @MainActor
 @Observable
 final class StudioController {
@@ -20,6 +27,8 @@ final class StudioController {
     var catalogLoadingMore: Bool = false
     var catalogNextCursor: String?
     var catalogHasMore: Bool = false
+    var currentSearch: CatalogSearchQuery = CatalogSearchQuery(query: "", source: "all", ggufOnly: true, sort: "trending")
+    var searchHistory: [CatalogSearchQuery] = []
     var inspectedRepo: HfRepoInspectResponse?
     var inspectingRepo: Bool = false
     var isTestingModel: Bool = false
@@ -29,6 +38,7 @@ final class StudioController {
     private let session: URLSession
     private let searchSession: URLSession
     private var hasAppliedInitialOnboardingCheck: Bool = false
+    private var inspectSeq: Int = 0
 
     init(controlPort: Int? = nil, autoPoll: Bool = true, autoStartDaemon: Bool = true) {
         let envPort = ProcessInfo.processInfo.environment["KOINO_CONTROL_PORT"].flatMap { Int($0) }
@@ -299,13 +309,83 @@ final class StudioController {
         }
     }
 
+    func navigateSearch(
+        query: String,
+        source: String,
+        ggufOnly: Bool,
+        sort: String,
+        recordHistory: Bool = true
+    ) async {
+        let next = CatalogSearchQuery(query: query, source: source, ggufOnly: ggufOnly, sort: sort)
+        if recordHistory && next != currentSearch {
+            searchHistory.append(currentSearch)
+            if searchHistory.count > 15 {
+                searchHistory.removeFirst(searchHistory.count - 15)
+            }
+        }
+        currentSearch = next
+        closeInspectedRepo()
+        await searchCatalog(query: next.query, source: next.source, ggufOnly: next.ggufOnly, sort: next.sort, append: false)
+    }
+
+    func goBackSearch() async {
+        guard let prev = searchHistory.popLast() else { return }
+        currentSearch = prev
+        closeInspectedRepo()
+        await searchCatalog(query: prev.query, source: prev.source, ggufOnly: prev.ggufOnly, sort: prev.sort, append: false)
+    }
+
+    func clearSearch() async {
+        await navigateSearch(query: "", source: "all", ggufOnly: true, sort: "trending", recordHistory: true)
+    }
+
+    func closeInspectedRepo() {
+        inspectSeq += 1
+        inspectingRepo = false
+        inspectedRepo = nil
+    }
+
+    func selectColabModel(repo: String, file: String, alias: String, vramGb: Double) async {
+        await updateConfig([
+            "model_source": "huggingface",
+            "model_repo": repo,
+            "model_file": file,
+            "model_alias": alias,
+            "model_vram_gb": vramGb,
+        ])
+        toastMessage = lang == "fr"
+            ? "Modèle actif : \(alias) (\(file))"
+            : "Active model set: \(alias) (\(file))"
+    }
+
+    func selectMacOllamaModel(repo: String, tag: String) async {
+        await updateConfig([
+            "execution_mode": "mac_local",
+            "model_source": "ollama",
+            "model_repo": repo,
+            "model_file": tag,
+            "model_alias": tag,
+        ])
+        toastMessage = lang == "fr"
+            ? "Modèle Ollama actif : \(tag)"
+            : "Active Ollama model set: \(tag)"
+    }
+
     func inspectHfRepo(_ repo: String) async {
+        inspectSeq += 1
+        let mySeq = inspectSeq
         inspectingRepo = true
-        defer { inspectingRepo = false }
+        inspectedRepo = nil
+        defer {
+            if mySeq == inspectSeq {
+                inspectingRepo = false
+            }
+        }
         let rEsc = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/hf/inspect?repo=\(rEsc)") else { return }
         do {
             let (data, resp) = try await searchSession.data(from: url)
+            guard mySeq == inspectSeq else { return }
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 self.inspectedRepo = try JSONDecoder().decode(HfRepoInspectResponse.self, from: data)
             } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -313,7 +393,9 @@ final class StudioController {
                 self.taskError = err
             }
         } catch {
-            self.taskError = error.localizedDescription
+            if mySeq == inspectSeq {
+                self.taskError = error.localizedDescription
+            }
         }
     }
 

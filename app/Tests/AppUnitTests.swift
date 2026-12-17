@@ -26,6 +26,10 @@ struct AppUnitTests {
               L10n.t("gateway.help.title", "en") == "Need help configuring?",
               L10n.t("models.loadmore", "fr") == "Charger plus de modèles",
               L10n.t("models.find.gguf", "en") == "Find GGUF Version",
+              L10n.t("models.back.results", "fr") == "Retour aux résultats",
+              L10n.t("models.back.search", "fr") == "Précédent",
+              L10n.t("models.active.label", "fr") == "Modèle actif",
+              L10n.t("models.go.gateway", "en") == "Open Gateway",
               L10n.t("sys.idle", "en") == "Idle Auto-Stop Timeout",
               L10n.t("models.unrestricted", "en").contains("abliterated") else {
             throw TestErr("Localization assertion failed")
@@ -65,7 +69,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.4.0",
+          "version": "1.4.1",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -165,7 +169,7 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.4.0",
+        guard decoded.version == "1.4.1",
               decoded.config.useDriveCache,
               decoded.prerequisites.sshKeyReady,
               decoded.prerequisites.secretVaultReady,
@@ -252,6 +256,16 @@ struct AppUnitTests {
         guard ctrl.menuBarSymbol == "cube.transparent" else {
             throw TestErr("Unexpected idle symbol")
         }
+        ctrl.taskError = nil
+        await ctrl.navigateSearch(query: "qwen3", source: "all", ggufOnly: true, sort: "trending")
+        guard ctrl.currentSearch.query == "qwen3", ctrl.searchHistory.count == 1 else {
+            throw TestErr("Search history was not recorded")
+        }
+        await ctrl.goBackSearch()
+        guard ctrl.currentSearch.query == "", ctrl.searchHistory.isEmpty else {
+            throw TestErr("goBackSearch did not restore previous query")
+        }
+        ctrl.closeInspectedRepo()
         ctrl.taskError = nil
         print("OK testControllerStateAndMenuBarSymbols")
     }

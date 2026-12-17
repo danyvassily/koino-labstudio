@@ -103,6 +103,19 @@ enum L10n {
         case "models.noguf.banner": return isFr
             ? "Aucun fichier .gguf trouvé dans ce dépôt : clique sur « Chercher version GGUF » pour charger une quantification compatible Colab."
             : "No .gguf weights found in this repo: click 'Find GGUF Version' to jump straight to a Colab-compatible GGUF release."
+        case "models.back.results": return isFr ? "Retour aux résultats" : "Back to Results"
+        case "models.back.search": return isFr ? "Précédent" : "Back"
+        case "models.clear.search": return isFr ? "Effacer" : "Clear"
+        case "models.active.label": return isFr ? "Modèle actif" : "Active Model"
+        case "models.selected.badge": return isFr ? "Sélectionné" : "Selected"
+        case "models.go.gateway": return isFr ? "Aller à la Passerelle" : "Open Gateway"
+        case "models.continue.conn": return isFr ? "Continuer vers Connecteurs" : "Continue to Connectors"
+        case "models.detail.hint": return isFr
+            ? "Choisis un fichier .gguf ci-dessous (IQ4_XS ou Q4_K_M conseillés sur T4 16 Go), puis clique sur « Utiliser sur Colab »."
+            : "Pick a .gguf quantization below (IQ4_XS or Q4_K_M recommended on 16 GB T4), then click 'Use on Colab'."
+        case "models.loading.repo": return isFr
+            ? "Chargement des quantifications Hugging Face…"
+            : "Loading Hugging Face files & quantizations…"
 
         case "conn.explain": return isFr
             ? "Deux ponts complémentaires : la passerelle OpenAI locale (127.0.0.1:18080/v1) pour Hermès/Cursor/Open WebUI, et MCP (googlecolab/colab-mcp) pour piloter Colab depuis Claude Code, Antigravity ou ChatGPT."

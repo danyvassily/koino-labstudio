@@ -92,7 +92,7 @@ t0 = time.monotonic()
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
-    assert st["version"] == "1.4.0", st["version"]
+    assert st["version"] == "1.4.1", st["version"]
     assert "claude_mcp_ready" in st["prerequisites"]
     assert st["prerequisites"]["secret_vault_ready"] is True
     assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
@@ -135,7 +135,7 @@ import json, subprocess, sys
 bin_path = sys.argv[1]
 
 cli_st = subprocess.run([bin_path, "status", "--port", "18689", "--json"], capture_output=True, text=True, check=True)
-assert json.loads(cli_st.stdout)["version"] == "1.4.0"
+assert json.loads(cli_st.stdout)["version"] == "1.4.1"
 
 cli_gate = subprocess.run([bin_path, "start", "--port", "18689"], capture_output=True, text=True)
 assert cli_gate.returncode != 0
@@ -149,10 +149,10 @@ mcp_in = "\n".join([
 mcp_proc = subprocess.run([bin_path, "--mcp", "--control-port", "18689"], input=mcp_in, capture_output=True, text=True, check=True)
 lines = [json.loads(l) for l in mcp_proc.stdout.strip().splitlines()]
 assert len(lines) == 3, lines
-assert lines[0]["result"]["serverInfo"]["version"] == "1.4.0"
+assert lines[0]["result"]["serverInfo"]["version"] == "1.4.1"
 assert len(lines[1]["result"]["tools"]) == 10
 assert lines[2]["result"]["isError"] is False
-assert "1.4.0" in lines[2]["result"]["content"][0]["text"]
+assert "1.4.1" in lines[2]["result"]["content"][0]["text"]
 print("SMOKE_CLI_AND_MCP_STDIO_OK (10 tools)")
 PY
 
