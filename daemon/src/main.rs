@@ -431,4 +431,78 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn hf_compatibility_classification_and_shard_grouping() {
+        let (c_gguf, ..) = models_hub::classify_hf_compatibility("unsloth/Qwen3-14B-GGUF", "text-generation", &[], false);
+        assert_eq!(c_gguf, "gguf_ready");
+
+        let (c_safe, _, _, hint) =
+            models_hub::classify_hf_compatibility("meta-llama/Llama-3.1-8B-Instruct", "text-generation", &["safetensors".into()], false);
+        assert_eq!(c_safe, "safetensors_needs_gguf");
+        assert_eq!(hint.as_deref(), Some("Llama-3.1-8B-Instruct"));
+
+        let (c_img, ..) = models_hub::classify_hf_compatibility("black-forest-labs/FLUX.1-dev", "text-to-image", &[], false);
+        assert_eq!(c_img, "incompatible");
+
+        let (c_mlx, ..) = models_hub::classify_hf_compatibility("mlx-community/Qwen3-14B-4bit", "text-generation", &["mlx".into()], false);
+        assert_eq!(c_mlx, "incompatible");
+
+        let link_hdr = "content-type: application/json\r\nLink: <https://huggingface.co/api/models?search=qwen&filter=gguf&limit=40&cursor=eyJvciI6MSwiX2lkIjoiMSJ9>; rel=\"next\"\r\n";
+        assert_eq!(
+            models_hub::extract_hf_next_cursor(link_hdr).as_deref(),
+            Some("eyJvciI6MSwiX2lkIjoiMSJ9")
+        );
+
+        let files = vec![
+            models_hub::HfFileInfo {
+                filename: "BigModel-Q4_K_M-00001-of-00003.gguf".into(),
+                size: 10_000,
+                sha256: Some("aa".into()),
+                quant_label: "Q4_K_M".into(),
+                runnable_on_colab: true,
+                shard_count: 1,
+            },
+            models_hub::HfFileInfo {
+                filename: "BigModel-Q4_K_M-00002-of-00003.gguf".into(),
+                size: 12_000,
+                sha256: None,
+                quant_label: "Q4_K_M".into(),
+                runnable_on_colab: true,
+                shard_count: 1,
+            },
+            models_hub::HfFileInfo {
+                filename: "BigModel-Q4_K_M-00003-of-00003.gguf".into(),
+                size: 8_000,
+                sha256: None,
+                quant_label: "Q4_K_M".into(),
+                runnable_on_colab: true,
+                shard_count: 1,
+            },
+            models_hub::HfFileInfo {
+                filename: "Small-IQ4_XS.gguf".into(),
+                size: 5_000,
+                sha256: None,
+                quant_label: "IQ4_XS".into(),
+                runnable_on_colab: true,
+                shard_count: 1,
+            },
+        ];
+        let grouped = models_hub::group_gguf_shards(files);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].filename, "BigModel-Q4_K_M-00001-of-00003.gguf");
+        assert_eq!(grouped[0].size, 30_000);
+        assert_eq!(grouped[0].shard_count, 3);
+        assert!(grouped[0].quant_label.contains("3 parts"));
+        assert_eq!(grouped[1].filename, "Small-IQ4_XS.gguf");
+        assert_eq!(grouped[1].shard_count, 1);
+    }
+
+    #[test]
+    fn open_colab_notebook_url_falls_back_safely() {
+        let (st, dir) = isolated_state("nb");
+        let url = colab_runtime::resolve_colab_notebook_url(&st);
+        assert_eq!(url, "https://colab.research.google.com/");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

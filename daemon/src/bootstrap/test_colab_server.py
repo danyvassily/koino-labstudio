@@ -74,6 +74,31 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertIsNone(size)
         self.assertIsNone(sha)
 
+    def test_resolve_hf_downloads_collects_all_gguf_shards(self):
+        mod = load_colab_server()
+        fake_meta = {
+            "sha": "rev999",
+            "siblings": [
+                {"rfilename": "Mega-IQ4_XS-00002-of-00003.gguf", "size": 2000, "lfs": {"sha256": "s2"}},
+                {"rfilename": "Mega-IQ4_XS-00003-of-00003.gguf", "size": 1500, "lfs": {"sha256": "s3"}},
+                {"rfilename": "Mega-IQ4_XS-00001-of-00003.gguf", "size": 1800, "lfs": {"sha256": "s1"}},
+            ],
+        }
+        fake_resp = io.BytesIO(json.dumps(fake_meta).encode("utf-8"))
+        fake_resp.__enter__ = lambda s: s
+        fake_resp.__exit__ = lambda s, *a: False
+
+        with mock.patch.object(mod.urllib.request, "urlopen", return_value=fake_resp):
+            downloads = mod.resolve_hf_downloads("org/Mega-GGUF", "auto")
+
+        self.assertEqual(len(downloads), 3)
+        self.assertEqual([d[1] for d in downloads], [
+            "Mega-IQ4_XS-00001-of-00003.gguf",
+            "Mega-IQ4_XS-00002-of-00003.gguf",
+            "Mega-IQ4_XS-00003-of-00003.gguf",
+        ])
+        self.assertEqual(sum(d[2] for d in downloads), 5300)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

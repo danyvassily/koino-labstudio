@@ -91,8 +91,18 @@ enum L10n {
         case "models.pull.ollama": return isFr ? "Télécharger Ollama" : "Pull to Ollama"
         case "models.dl.mac": return isFr ? "Télécharger Mac" : "Download to Mac"
         case "models.unrestricted": return isFr
-            ? "Accès 100 % ouvert : tous les dépôts publics ou privés (avec jeton HF) Hugging Face et Ollama sont accessibles sans filtrage, y compris les variantes non censurées / abliterated."
-            : "Unrestricted Hub access: browse and load ALL Hugging Face and Ollama models (including uncensored & abliterated variants, or gated repos with your HF Keychain token)."
+            ? "Accès 100 % ouvert : tous les dépôts publics ou privés (avec jeton HF) Hugging Face et Ollama sont accessibles sans filtrage, avec badge de compatibilité Colab."
+            : "Unrestricted Hub access: browse ALL Hugging Face and Ollama models (including uncensored & abliterated variants, or gated repos with your HF token in the 0600 vault) with live Colab compatibility badges."
+        case "models.sort.trending": return isFr ? "Tendances" : "Trending"
+        case "models.sort.downloads": return isFr ? "Téléchargements" : "Downloads"
+        case "models.sort.likes": return isFr ? "Likes" : "Likes"
+        case "models.sort.recent": return isFr ? "Récents" : "Recent"
+        case "models.loadmore": return isFr ? "Charger plus de modèles" : "Load More Models"
+        case "models.find.gguf": return isFr ? "Chercher version GGUF" : "Find GGUF Version"
+        case "models.incompatible.note": return isFr ? "Non compatible chat Colab (image, audio ou MLX Mac)" : "Not a Colab chat model (image, audio, or Mac MLX)"
+        case "models.noguf.banner": return isFr
+            ? "Aucun fichier .gguf trouvé dans ce dépôt : clique sur « Chercher version GGUF » pour charger une quantification compatible Colab."
+            : "No .gguf weights found in this repo: click 'Find GGUF Version' to jump straight to a Colab-compatible GGUF release."
 
         case "conn.explain": return isFr
             ? "Deux ponts complémentaires : la passerelle OpenAI locale (127.0.0.1:18080/v1) pour Hermès/Cursor/Open WebUI, et MCP (googlecolab/colab-mcp) pour piloter Colab depuis Claude Code, Antigravity ou ChatGPT."
@@ -128,6 +138,12 @@ enum L10n {
         case "conn.ai.universal": return isFr ? "Prompt Codex / Cursor / SDK" : "Prompt Codex / Cursor / SDK"
         case "gateway.test": return isFr ? "Tester le modèle" : "Test Model"
         case "gateway.booting": return isFr ? "Déploiement automatique sur Colab…" : "Automated Colab Boot in Progress…"
+        case "gateway.open.notebook": return isFr ? "Ouvrir mon notebook Colab" : "Open Colab Notebook"
+        case "gateway.help.title": return isFr ? "Besoin d’aide pour paramétrer ?" : "Need help configuring?"
+        case "gateway.help.body": return isFr
+            ? "Si tu ne sais pas régler l’application ou si un modèle bloque : (1) clique sur « Ouvrir mon notebook Colab » pour accéder directement à ta page Colab dans le navigateur, ou (2) va dans Connecteurs pour copier un prompt prêt à coller afin qu’une IA (Hermès, Claude Code, Codex, Antigravity) règle tout pour toi."
+            : "Unsure how to configure settings or stuck on an error? (1) Click 'Open Colab Notebook' to jump straight to your Google Colab page in the browser, or (2) open Connectors to copy a 1-click prompt so an AI assistant (Hermes, Claude Code, Codex, Antigravity) configures everything for you."
+        case "gateway.help.connectors": return isFr ? "Aide IA (Connecteurs)" : "AI Setup Help (Connectors)"
         default: return key
         }
     }

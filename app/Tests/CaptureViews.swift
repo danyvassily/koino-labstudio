@@ -54,7 +54,7 @@ struct CaptureViewsMain {
 
         // 3. Onboarding Step 4 (Unrestricted HF & Ollama Models) Dark EN
         controller.onboardingStep = 4
-        await controller.searchCatalog(query: "", source: "all", ggufOnly: false)
+        await controller.searchCatalog(query: "", source: "all", ggufOnly: true, sort: "trending")
         await capture("03-onboarding-models-hub.png")
 
         // 4. Gateway Dashboard Dark EN

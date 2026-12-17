@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-blue.svg" alt="Licence MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.2.0-8b7cff" alt="Version 1.2.0" />
+  <img src="https://img.shields.io/badge/Version-1.3.0-8b7cff" alt="Version 1.3.0" />
   <img src="https://img.shields.io/badge/Plateforme-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.md"><strong>🇬🇧 Read English documentation (README.md)</strong></a>
 </p>
@@ -46,7 +46,7 @@ Dès que vous cliquez sur **Démarrer GPU** (ou lors d’une requête entrante),
 | KOINO labstudio (Application SwiftUI + Démon Rust)                          |
 | • Assistant guidé en 5 étapes (Google Auth, GPU, RAM, Modèle, Connecteurs)  |
 | • Coffre privé 0600 + clé SSH Ed25519 dédiée (fini les popups Trousseau)    |
-| • Catalogue 100 % ouvert Hugging Face & Ollama + jauge VRAM anti-crash      |
+| • Catalogue paginé Hugging Face & Ollama + badges compatibilité & GGUF multi-parts|
 | • Compteur de tokens SSE/JSON en direct & veille automatique à 0,00 u/h     |
 +--------------------------------------+--------------------------------------+
                                        | google-colab-cli + Tunnel SSH sécurisé
@@ -108,15 +108,16 @@ Tout se règle dans l’**Assistant guidé** au démarrage ou à tout moment dan
 
 KOINO calcule en temps réel **Poids + Cache KV (`8K–128K`) + Voix TTS** pour prévenir tout plantage mémoire (*OOM*), et active automatiquement la quantification KV Q4/Q8 ainsi que YaRN au-delà de `40K`.
 
-### 2. Tous les modèles Hugging Face & Ollama (zéro restriction)
-- **Recherche libre en direct** : accédez à **tout** Hugging Face (`GGUF uniquement` activable/désactivable) et à `ollama.com` (bibliothèque officielle + dépôts communautaires comme `huihui_ai/...`), y compris les variantes **`abliterated`**, **non censurées**, spécialisées code ou raisonnement.
-- **Import direct par URL ou `auteur/dépôt`** : collez n’importe quel lien Hugging Face, cliquez sur **Voir fichiers / quantifications**, choisissez le `.gguf` exact et cliquez sur **Utiliser sur Colab** (ou **Télécharger Mac**).
-- **Modèles privés / gated** : ajoutez votre jeton `hf_...` dans **Système → Jeton Hugging Face** (coffre `0600`).
-- **Cache Google Drive (optionnel)** : activez **Mettre en cache les modèles sur mon Google Drive** dans **GPU & Modèles** pour sauvegarder vos modèles dans `/content/drive/MyDrive/KOINO-labstudio` et éviter de les retélécharger entre deux sessions.
+### 2. Tous les modèles Hugging Face & Ollama (paginé + badges fiables)
+- **Recherche libre paginée & tri en direct** : parcourez **tout** Hugging Face (**Tendances / Téléchargements / Likes / Récents** + bouton **Charger plus de modèles**, sans limite arbitraire) et `ollama.com` (bibliothèque officielle + dépôts communautaires comme `huihui_ai/...`), y compris les variantes **`abliterated`**, **non censurées**, spécialisées code ou raisonnement.
+- **Badges de compatibilité honnêtes** : chaque carte indique clairement si le modèle tourne directement sur Colab (`Prêt GGUF · Colab`), s’il nécessite une version quantifiée (**bouton 1 clic `Chercher version GGUF`** pour les dépôts Safetensors), s’il est prêt pour Mac (`Prêt Ollama · Mac`), ou s’il s’agit d’un modèle non chat (`Non-LLM · Image/Audio` / `MLX uniquement`).
+- **Import direct + GGUF multi-fichiers** : collez n’importe quel lien Hugging Face, inspectez **toutes** les quantifications y compris les modèles découpés en plusieurs morceaux (`-00001-of-00003.gguf`, assemblés et téléchargés automatiquement ensemble), et cliquez sur **Utiliser sur Colab** (ou **Télécharger Mac**).
+- **Modèles privés / *gated* & Cache Google Drive** : ajoutez votre jeton `hf_...` dans **Système → Jeton Hugging Face** (coffre `0600`) et activez **Mettre en cache les modèles sur mon Google Drive** dans **GPU & Modèles** (`/content/drive/MyDrive/KOINO-labstudio`).
 
-### 3. Protection des unités & bascule Mac local
-- Dans **Système** : choisissez **10 / 20 / 30 / 60 min** avant arrêt automatique (`0,00 u/h`) et activez/désactivez le **Réveil automatique sur requête API**.
-- Pour travailler hors ligne sans dépenser d’unités Colab, basculez sur **Mon Mac uniquement (Ollama local)**.
+### 3. Bouton de secours Notebook, aide débutants & réveil automatique
+- **Ouvrir mon notebook Colab (secours)** : accessible depuis l’en-tête de la **Passerelle**, dans les bannières d’erreur, dans l’étape **Google Auth** et dans la carte **Besoin d’aide pour paramétrer ?** — ouvre directement votre notebook Colab dans le navigateur (`colab url --session ...`) si besoin de dépannage.
+- **Besoin d’aide pour paramétrer ?** : message d’accompagnement clair sur la **Passerelle** renvoyant soit vers votre notebook Colab, soit vers **Connecteurs** pour demander à une IA (Hermès, Claude Code, Codex, Antigravity) de configurer KOINO automatiquement.
+- **Veille `0,00 u/h` & bascule Mac** : arrêt automatique configurable (**10 / 20 / 30 / 60 min**) dans **Système**, **Réveil automatique sur requête API**, et bascule complète sur **Mon Mac uniquement (Ollama local)** hors ligne.
 
 ---
 
@@ -151,11 +152,11 @@ Vous pouvez demander directement à votre IA (**Hermes Agent**, **Claude Code**,
 
 ```bash
 ./scripts/run_tests.sh     # Tests Rust + Python + Swift 6 + Smoke E2E + Audit zéro-secret
-./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.2.0-arm64.dmg
+./scripts/package_dmg.sh   # Génère dist/KOINO-labstudio-v1.3.0-arm64.dmg
 ```
 
-### Prochaines pistes d’amélioration (`v1.3+`)
-- Assemblage automatique des modèles GGUF multi-fichiers (`-00001-of-00003.gguf`) pour 70B+ sur A100/H100.
+### Prochaines pistes d’amélioration (`v1.4+`)
+- Option moteur `vLLM` / `Ollama` sur Colab pour exécuter directement les modèles `.safetensors` sans GGUF sur L4/A100/H100.
 - Bouton tunnel HTTPS `cloudflared` intégré directement dans la carte ChatGPT.
 - Profils rapides dans la barre des menus (*« T4 rapide »*, *« L4 code 32B »*, *« Mac hors ligne »*).
 - Journal en direct des téléchargements multi-Go directement dans l’écran d’attente.

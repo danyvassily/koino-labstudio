@@ -22,6 +22,10 @@ struct AppUnitTests {
         guard L10n.t("tab.gateway", "en") == "Gateway",
               L10n.t("tab.gateway", "fr") == "Passerelle",
               L10n.t("gateway.test", "fr") == "Tester le modèle",
+              L10n.t("gateway.open.notebook", "fr") == "Ouvrir mon notebook Colab",
+              L10n.t("gateway.help.title", "en") == "Need help configuring?",
+              L10n.t("models.loadmore", "fr") == "Charger plus de modèles",
+              L10n.t("models.find.gguf", "en") == "Find GGUF Version",
               L10n.t("sys.idle", "en") == "Idle Auto-Stop Timeout",
               L10n.t("models.unrestricted", "en").contains("abliterated") else {
             throw TestErr("Localization assertion failed")
@@ -61,7 +65,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.2.0",
+          "version": "1.3.0",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -161,7 +165,7 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.2.0",
+        guard decoded.version == "1.3.0",
               decoded.config.useDriveCache,
               decoded.prerequisites.sshKeyReady,
               decoded.prerequisites.secretVaultReady,
@@ -176,6 +180,10 @@ struct AppUnitTests {
     private static func testCatalogAndHfInspectDecoding() throws {
         let catJson = #"""
         {
+          "next_cursor": "abc123next",
+          "has_more": true,
+          "total_returned": 1,
+          "sort": "trendingScore",
           "items": [
             {
               "id": "huihui_ai/Qwen4-abliterated",
@@ -191,13 +199,20 @@ struct AppUnitTests {
               "estimated_bytes": 0,
               "default_file": "huihui_ai/Qwen4-abliterated:latest",
               "local_state": "not_installed",
-              "description": "Uncensored"
+              "description": "Uncensored",
+              "compat_status": "ollama_ready",
+              "compat_label_en": "Ollama Ready · Mac",
+              "compat_label_fr": "Prêt Ollama · Mac",
+              "gguf_search_hint": null
             }
           ]
         }
         """#
         let cat = try JSONDecoder().decode(CatalogResponse.self, from: Data(catJson.utf8))
-        guard cat.items.first?.id == "huihui_ai/Qwen4-abliterated" else {
+        guard cat.items.first?.id == "huihui_ai/Qwen4-abliterated",
+              cat.hasMore == true,
+              cat.nextCursor == "abc123next",
+              cat.items.first?.effectiveCompatStatus == "ollama_ready" else {
             throw TestErr("Catalog decoding failed")
         }
 
@@ -207,13 +222,20 @@ struct AppUnitTests {
           "author": "bartowski",
           "revision": "main",
           "gated": false,
+          "has_gguf": true,
+          "compat_status": "gguf_ready",
+          "compat_label_en": "GGUF Ready · Colab",
+          "compat_label_fr": "Prêt GGUF · Colab",
+          "gguf_search_hint": null,
           "files": [
-            {"filename": "Model-IQ4_XS.gguf", "size": 8000000000, "sha256": "abc", "quant": "IQ4_XS"}
+            {"filename": "Model-IQ4_XS-00001-of-00002.gguf", "size": 8000000000, "sha256": "abc", "quant": "IQ4_XS (2 parts)", "runnable_on_colab": true, "shard_count": 2}
           ]
         }
         """#
         let hf = try JSONDecoder().decode(HfRepoInspectResponse.self, from: Data(hfJson.utf8))
-        guard hf.files.first?.quant == "IQ4_XS" else {
+        guard hf.files.first?.quant == "IQ4_XS (2 parts)",
+              hf.hasGguf == true,
+              hf.files.first?.shardCount == 2 else {
             throw TestErr("HfRepoInspectResponse decoding failed")
         }
         print("OK testCatalogAndHfInspectDecoding")

@@ -10,6 +10,7 @@ and starts an OpenAI-compatible inference server (and optional TTS server) bound
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess as sp
@@ -119,36 +120,71 @@ def ensure_llama_server(has_gpu: bool):
     return exe, env
 
 
-def resolve_hf_file(repo: str, filename: str):
+_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def resolve_hf_downloads(repo: str, filename: str):
+    """Resolve one or more GGUF download targets (handles split `-00001-of-NNNNN.gguf` shards)."""
     if repo.startswith("http://") or repo.startswith("https://"):
-        return repo, Path(repo.split("?")[0]).name or "model.gguf", None, None
+        return [(repo, Path(repo.split("?")[0]).name or "model.gguf", None, None)]
     api_url = f"https://huggingface.co/api/models/{repo}?blobs=true"
     with urllib.request.urlopen(_request_with_optional_hf_auth(api_url), timeout=30) as f:
         meta = json.load(f)
     siblings = meta.get("siblings", [])
-    match = next((s for s in siblings if s.get("rfilename") == filename), None)
-    if match is None and filename.lower() == "auto":
+    rev = meta.get("sha") or "main"
+
+    if filename.lower() == "auto":
         ggufs = [s for s in siblings if s.get("rfilename", "").lower().endswith(".gguf")]
         if not ggufs:
             raise RuntimeError(
                 f"No .gguf file found in '{repo}' (llama-server requires GGUF weights). "
-                f"Search Hugging Face for '{repo.split('/')[-1]}-GGUF' or choose a GGUF quantization."
+                f"Search Hugging Face for '{repo.split('/')[-1]}' with 'GGUF only' enabled."
             )
-        ggufs.sort(
+        primaries = [
+            s for s in ggufs
+            if not (m := _SHARD_RE.match(s.get("rfilename", ""))) or int(m.group(2)) == 1
+        ]
+        pool = primaries or ggufs
+        pool.sort(
             key=lambda s: (
                 0 if "q4" in s["rfilename"].lower() or "iq4" in s["rfilename"].lower() else 1,
                 int(s.get("size") or (s.get("lfs") or {}).get("size") or 0),
             )
         )
-        match = ggufs[0]
+        match = pool[0]
         filename = match["rfilename"]
+    else:
+        match = next((s for s in siblings if s.get("rfilename") == filename), None)
+
     if match is None:
         raise RuntimeError(f"File '{filename}' not found in Hugging Face repo '{repo}'")
-    rev = meta.get("sha") or "main"
-    size = match.get("size") or (match.get("lfs") or {}).get("size") or 0
-    sha = (match.get("lfs") or {}).get("sha256")
-    url = f"https://huggingface.co/{repo}/resolve/{rev}/{filename}"
-    return url, filename, int(size), sha
+
+    def _entry(sib):
+        rf = sib["rfilename"]
+        sz = sib.get("size") or (sib.get("lfs") or {}).get("size") or 0
+        sh = (sib.get("lfs") or {}).get("sha256")
+        return (f"https://huggingface.co/{repo}/resolve/{rev}/{rf}", rf, int(sz), sh)
+
+    if shard_m := _SHARD_RE.match(filename):
+        prefix, total_s = shard_m.group(1).lower(), shard_m.group(3)
+        shards = []
+        for s in siblings:
+            rf = s.get("rfilename", "")
+            if (sm := _SHARD_RE.match(rf)) and sm.group(1).lower() == prefix and sm.group(3) == total_s:
+                shards.append((int(sm.group(2)), s))
+        shards.sort(key=lambda item: item[0])
+        expected_total = int(total_s)
+        if len(shards) != expected_total:
+            raise RuntimeError(
+                f"Incomplete multi-part GGUF '{shard_m.group(1)}': found {len(shards)}/{expected_total} parts"
+            )
+        return [_entry(s) for _, s in shards]
+
+    return [_entry(match)]
+
+
+def resolve_hf_file(repo: str, filename: str):
+    return resolve_hf_downloads(repo, filename)[0]
 
 
 def prepare_tts():
@@ -196,17 +232,36 @@ def start_servers():
     BASE_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     MODELS_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     total_vram, _, has_gpu = probe_gpu()
-    url, resolved_name, size, sha = resolve_hf_file(MODEL_REPO, MODEL_FILE)
+    downloads = resolve_hf_downloads(MODEL_REPO, MODEL_FILE)
+    _, resolved_name, _, _ = downloads[0]
     safe_sub = MODEL_REPO.replace("/", "__") if "/" in MODEL_REPO else "direct"
-    dest = MODELS_DIR / safe_sub / Path(resolved_name).name
-    if size and not dest.exists() and shutil.disk_usage(BASE_DIR).free < size + 4 * 10**9:
+    target_dir = MODELS_DIR / safe_sub
+    total_size = sum(int(item[2] or 0) for item in downloads)
+    missing_size = sum(
+        int(item[2] or 0)
+        for item in downloads
+        if not (target_dir / Path(item[1]).name).exists()
+    )
+    if missing_size and shutil.disk_usage(BASE_DIR).free < missing_size + 4 * 10**9:
         raise RuntimeError("Insufficient Colab VM disk space for model weights")
 
-    print(f"KOINO_MODEL_TARGET: {MODEL_REPO} / {resolved_name} ({round(size / 1e9, 2)} GB)", flush=True)
+    print(
+        f"KOINO_MODEL_TARGET: {MODEL_REPO} / {resolved_name} ({len(downloads)} file(s), {round(total_size / 1e9, 2)} GB)",
+        flush=True,
+    )
+
+    def _download_all_shards():
+        first_dest = None
+        for url, rname, _, sha in downloads:
+            dest = target_dir / Path(rname).name
+            out_path = download_verified(url, dest, sha)
+            if first_dest is None:
+                first_dest = out_path
+        return first_dest
 
     with ThreadPoolExecutor(3 if ENABLE_TTS else 2) as pool:
         fut_bin = pool.submit(ensure_llama_server, has_gpu)
-        fut_model = pool.submit(download_verified, url, dest, sha)
+        fut_model = pool.submit(_download_all_shards)
         fut_tts = pool.submit(prepare_tts) if ENABLE_TTS else None
         exe, env = fut_bin.result()
         model_path = fut_model.result()

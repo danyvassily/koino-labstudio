@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.2.0-8b7cff" alt="Version 1.2.0" />
+  <img src="https://img.shields.io/badge/Version-1.3.0-8b7cff" alt="Version 1.3.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
@@ -46,7 +46,7 @@ When you start a runtime, KOINO handles the entire remote cloud infrastructure a
 | KOINO labstudio (SwiftUI App + Rust Daemon)                                 |
 | • Guided 5-step onboarding (Google OAuth, GPU, RAM, Model, Connectors)      |
 | • Private 0600 Secret Vault + dedicated Ed25519 SSH key (no Keychain nag)   |
-| • Unrestricted Hugging Face & Ollama Hub + VRAM guardrail calculator        |
+| • Unrestricted Hugging Face & Ollama Hub (pagination, compat badges & sharded GGUF) |
 | • Live SSE/JSON token counters, model storage path & idle shutoff (0.00/hr) |
 +--------------------------------------+--------------------------------------+
                                        | google-colab-cli + WebSocket SSH
@@ -121,12 +121,14 @@ Inside the **Guided Setup Wizard** (or anytime in the **GPU & Models** and **Sys
 KOINO calculates **Weights + KV Cache (`8K–128K`) + Optional Voice TTS** in real time and automatically enables Q4/Q8 KV-cache quantization and YaRN RoPE scaling so sessions don't crash with Out-Of-Memory errors.
 
 ### 2. Unrestricted Model Selection (Hugging Face & Ollama)
-- **Live Search**: Search **all** public Hugging Face models (`filter=gguf` toggle on/off) or `ollama.com` (official `/library/...` + community namespaces like `huihui_ai/...`), including `abliterated`, `uncensored`, coding, and reasoning variants.
-- **Any Repo or URL**: Paste any `owner/repo` or `https://huggingface.co/...` URL directly, click **Inspect Files & Quantizations**, inspect exact `.gguf` byte sizes, and click **Use on Colab** (or **Download to Mac**).
-- **Gated Models**: Add your optional `hf_...` token in **System → Hugging Face Token** (stored in the `0600` vault) to access gated weights like Llama or Mistral releases.
-- **Google Drive Model Cache (Optional)**: Enable **Cache GGUF models on Google Drive** in **GPU & Models** to mount `/content/drive/MyDrive/KOINO-labstudio` so multi-gigabyte weights stay cached across Colab restarts.
+- **Live Paginated Search & Sorting**: Browse **all** public Hugging Face models (`Trending / Downloads / Likes / Recent` + **Load More Models**, no artificial cap) and `ollama.com` (official `/library/...` + community namespaces like `huihui_ai/...`), including `abliterated`, `uncensored`, coding, and reasoning variants.
+- **Honest Compatibility Badges**: Every card clearly indicates whether a model can run right away on Colab (`GGUF Ready · Colab`), needs its quantized equivalent (**1-click `Find GGUF Version`** for Safetensors repos), runs on Mac (`Ollama Ready · Mac`), or is not a chat LLM (`Non-LLM / MLX Only`).
+- **Any Repo or URL + Multi-Part GGUF**: Paste any `owner/repo` or `https://huggingface.co/...` URL directly, inspect **all** quantizations & split shards (`-00001-of-00003.gguf` automatically summed and downloaded together), and click **Use on Colab** (or **Download to Mac**).
+- **Gated Models & Google Drive Cache**: Add your optional `hf_...` token in **System → Hugging Face Token** (`0600` vault) for gated weights, and enable **Cache GGUF models on Google Drive** in **GPU & Models** to keep weights under `/content/drive/MyDrive/KOINO-labstudio`.
 
-### 3. Idle Protection & Auto-Wake (**System** Tab)
+### 3. Troubleshooting Fallback, Beginner Help & Auto-Wake (**Gateway** & **System**)
+- **Open Colab Notebook (Fallback Button)**: Available on the **Gateway** header, inside error banners, during **Google Auth**, and in the **Need help configuring?** card — opens your active Colab VM notebook URL (`colab url --session ...`) in your browser if manual intervention is needed.
+- **Need Help Configuring?**: Guided card right on the **Gateway** explaining both zero-friction paths (open your Colab notebook directly, or copy a 1-click prompt in **Connectors** so Hermes, Claude Code, Codex, or Antigravity configures everything for you).
 - **Idle Auto-Stop Timeout**: `10`, `20`, `30`, or `60 min` — stops Colab automatically at `0.00 u/h`.
 - **Auto-Wake on API Request**: Toggle on/off depending on whether you want incoming API calls from Hermes/Cursor to boot a sleeping Colab GPU automatically.
 
@@ -164,12 +166,12 @@ Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**
 Run the full 5-stage local test suite (Rust daemon unit/integration tests, Python bootstrap tests, Swift 6 contract tests, isolated `--no-colab` daemon E2E smoke test, and zero-secret hygiene audit):
 
 ```bash
-./scripts/run_tests.sh     # 15 Rust tests + 4 Python tests + 7 Swift tests + E2E smoke + hygiene scan
-./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.2.0-arm64.dmg
+./scripts/run_tests.sh     # Rust unit/integration + Python tests + Swift 6 tests + E2E smoke + hygiene scan
+./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.3.0-arm64.dmg
 ```
 
-### Ideas to Improve KOINO labstudio Next (`v1.3+`)
-- Multi-part / sharded GGUF auto-join (`-00001-of-00003.gguf`) for 70B+ models on A100/H100.
+### Ideas to Improve KOINO labstudio Next (`v1.4+`)
+- Optional `vLLM` / `Ollama` engine toggle on Colab for running native non-GGUF Safetensors weights directly on L4/A100/H100.
 - Built-in one-click Cloudflare Tunnel lifecycle toggle for remote ChatGPT MCP access.
 - Saved hardware/model switch profiles in the menu bar (`Fast T4`, `Heavy L4 Coder`, `Offline Mac`).
 - Live streaming logs viewer inside the Dashboard during initial multi-gigabyte model downloads.

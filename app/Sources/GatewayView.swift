@@ -13,7 +13,7 @@ struct GatewayView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 headerRow
                 if let err = st?.lastError, !err.isEmpty {
                     lastErrorBanner(err)
@@ -26,6 +26,7 @@ struct GatewayView: View {
                     modelLocationCard
                     telemetryCard
                 }
+                setupHelpCard
             }
         }
         .confirmationDialog(
@@ -73,6 +74,16 @@ struct GatewayView: View {
                 }
                 .buttonStyle(StudioPrimaryButtonStyle())
                 .disabled(controller.isTestingModel)
+            }
+
+            if st?.config.executionMode != "mac_local" {
+                Button {
+                    Task { await controller.openColabNotebook() }
+                } label: {
+                    Label("Notebook", systemImage: "safari")
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
+                .help(L10n.t("gateway.open.notebook", lang))
             }
 
             Button {
@@ -138,20 +149,20 @@ struct GatewayView: View {
                         highlighted: isWorking
                     )
                     Spacer()
-                    VStack(spacing: 6) {
+                    VStack(spacing: 4) {
                         ProcessorArtwork(
                             gpuLabel: st?.gpuActive ?? (st?.config.executionMode == "mac_local" ? "MAC" : (st?.config.gpuType ?? "T4")),
                             isLight: isLight,
                             isActive: isRunning || isWorking,
                             isWorking: isWorking
                         )
-                        .frame(width: 210, height: 138)
+                        .frame(width: 188, height: 118)
                         Text(st?.config.executionMode == "mac_local" ? "Ollama Local" : "Google Colab")
-                            .font(.system(size: 14.5, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                         Text(isWorking
                             ? (lang == "fr" ? "GPU travaille…" : "GPU computing…")
                             : "\(st?.config.gpuType ?? "T4") · \(st?.config.contextLength ?? 32768) ctx")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(isWorking ? StudioPalette.successInk(scheme) : StudioPalette.inkSecondary(scheme))
                     }
                     Spacer()
@@ -166,7 +177,7 @@ struct GatewayView: View {
                 }
                 .padding(.horizontal, 28)
             }
-            .frame(height: 225)
+            .frame(height: 192)
 
             StudioRule()
 
@@ -359,6 +370,42 @@ struct GatewayView: View {
         }
     }
 
+    private var setupHelpCard: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "lifepreserver.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(StudioPalette.accent(scheme))
+                .frame(width: 36, height: 36)
+                .background(StudioPalette.accent(scheme).opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.t("gateway.help.title", lang))
+                    .font(.system(size: 13, weight: .bold))
+                Text(L10n.t("gateway.help.body", lang))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 6) {
+                if st?.config.executionMode != "mac_local" {
+                    Button {
+                        Task { await controller.openColabNotebook() }
+                    } label: {
+                        Label(L10n.t("gateway.open.notebook", lang), systemImage: "safari")
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle())
+                }
+                Button {
+                    controller.activeTab = .connectors
+                } label: {
+                    Label(L10n.t("gateway.help.connectors", lang), systemImage: "sparkles")
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
+            }
+        }
+        .padding(12)
+        .studioPlate(radius: 12)
+    }
+
     private func lastErrorBanner(_ err: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -368,6 +415,20 @@ struct GatewayView: View {
                 .foregroundStyle(StudioPalette.failureInk(scheme))
                 .lineLimit(2)
             Spacer()
+            if st?.config.executionMode != "mac_local" {
+                Button {
+                    Task { await controller.openColabNotebook() }
+                } label: {
+                    Label(L10n.t("gateway.open.notebook", lang), systemImage: "safari")
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
+            }
+            Button {
+                controller.activeTab = .connectors
+            } label: {
+                Label(L10n.t("gateway.help.connectors", lang), systemImage: "sparkles")
+            }
+            .buttonStyle(StudioPrimaryButtonStyle())
         }
         .padding(11)
         .background(StudioPalette.failureInk(scheme).opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))

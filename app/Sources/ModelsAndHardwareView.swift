@@ -6,6 +6,7 @@ struct ModelsAndHardwareView: View {
 
     @State private var searchQuery: String = ""
     @State private var sourceFilter: String = "all"
+    @State private var sortOrder: String = "trending"
     @State private var ggufOnly: Bool = true
     @State private var customRepoInput: String = ""
     @State private var customOllamaInput: String = ""
@@ -22,8 +23,17 @@ struct ModelsAndHardwareView: View {
         }
         .onAppear {
             if controller.catalogItems.isEmpty {
-                Task { await controller.searchCatalog(query: "", source: "all", ggufOnly: false) }
+                Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
             }
+        }
+        .onChange(of: sourceFilter) { _, newSource in
+            Task { await controller.searchCatalog(query: searchQuery, source: newSource, ggufOnly: ggufOnly, sort: sortOrder) }
+        }
+        .onChange(of: ggufOnly) { _, newGguf in
+            Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: newGguf, sort: sortOrder) }
+        }
+        .onChange(of: sortOrder) { _, newSort in
+            Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: newSort) }
         }
     }
 
@@ -138,6 +148,22 @@ struct ModelsAndHardwareView: View {
         .studioPlate(radius: 13)
     }
 
+    private func compatColor(_ status: String) -> Color {
+        switch status {
+        case "gguf_ready": return StudioPalette.successInk(scheme)
+        case "ollama_ready": return StudioPalette.accent(scheme)
+        case "safetensors_needs_gguf": return StudioPalette.warningInk(scheme)
+        default: return StudioPalette.failureInk(scheme)
+        }
+    }
+
+    private func triggerFindGguf(_ hint: String) {
+        searchQuery = hint
+        sourceFilter = "Hugging Face"
+        ggufOnly = true
+        Task { await controller.searchCatalog(query: hint, source: "Hugging Face", ggufOnly: true, sort: sortOrder) }
+    }
+
     private var unrestrictedHubSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -149,13 +175,17 @@ struct ModelsAndHardwareView: View {
                         .foregroundStyle(StudioPalette.inkSecondary(scheme))
                 }
                 Spacer()
+                StudioStatusPill(
+                    text: "\(controller.catalogItems.count) " + (lang == "fr" ? "modèles" : "models"),
+                    color: StudioPalette.accent(scheme)
+                )
             }
 
             HStack(spacing: 8) {
                 TextField(L10n.t("models.search.ph", lang), text: $searchQuery)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly) }
+                        Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
                     }
 
                 Picker("Source", selection: $sourceFilter) {
@@ -164,15 +194,39 @@ struct ModelsAndHardwareView: View {
                     Text("Ollama").tag("Ollama")
                 }
                 .labelsHidden()
-                .frame(width: 125)
+                .frame(width: 118)
+
+                Picker("Sort", selection: $sortOrder) {
+                    Text(L10n.t("models.sort.trending", lang)).tag("trending")
+                    Text(L10n.t("models.sort.downloads", lang)).tag("downloads")
+                    Text(L10n.t("models.sort.likes", lang)).tag("likes")
+                    Text(L10n.t("models.sort.recent", lang)).tag("recent")
+                }
+                .labelsHidden()
+                .frame(width: 120)
 
                 Toggle(L10n.t("models.gguf.only", lang), isOn: $ggufOnly)
                     .font(.system(size: 12))
 
                 Button(L10n.t("models.search.btn", lang)) {
-                    Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly) }
+                    Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
                 }
                 .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+            }
+
+            HStack(spacing: 6) {
+                ForEach(["abliterated", "uncensored", "dolphin", "qwen3", "deepseek", "llama", "mistral"], id: \.self) { tag in
+                    Button(tag) {
+                        searchQuery = tag
+                        Task { await controller.searchCatalog(query: tag, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(StudioPalette.elevated(scheme), in: Capsule())
+                }
+                Spacer()
             }
 
             HStack(spacing: 8) {
@@ -192,36 +246,62 @@ struct ModelsAndHardwareView: View {
             }
 
             if let repo = controller.inspectedRepo {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("\(repo.id) — \(repo.files.count) weights").font(.system(size: 13, weight: .bold))
+                        Text("\(repo.id) — \(repo.files.count) files").font(.system(size: 13, weight: .bold))
+                        if let label = repo.compatLabel(lang) {
+                            StudioStatusPill(text: label, color: compatColor(repo.compatStatus ?? "gguf_ready"))
+                        }
                         if repo.gated {
                             StudioStatusPill(text: "Gated (HF Token)", color: StudioPalette.warningInk(scheme))
                         }
+                        Spacer()
                     }
-                    ForEach(repo.files.prefix(8)) { f in
+                    if repo.hasGguf == false {
+                        HStack(spacing: 10) {
+                            Text(L10n.t("models.noguf.banner", lang))
+                                .font(.system(size: 12))
+                                .foregroundStyle(StudioPalette.warningInk(scheme))
+                            Spacer()
+                            if let hint = repo.ggufSearchHint, !hint.isEmpty {
+                                Button(L10n.t("models.find.gguf", lang)) {
+                                    triggerFindGguf(hint)
+                                }
+                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                            }
+                        }
+                        .padding(9)
+                        .background(StudioPalette.warningInk(scheme).opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    ForEach(repo.files) { f in
                         HStack {
                             Text(f.filename).font(.system(size: 11.5, design: .monospaced)).lineLimit(1)
                             Text(f.quant).font(.system(size: 10.5, weight: .bold)).padding(.horizontal, 6).padding(.vertical, 2).background(StudioPalette.elevated(scheme), in: Capsule())
                             Spacer()
                             Text(String(format: "%.2f GB", Double(f.size) / 1_073_741_824.0)).font(.system(size: 11.5)).foregroundStyle(StudioPalette.inkSecondary(scheme))
-                            Button(L10n.t("models.use.colab", lang)) {
-                                let gb = max(1.5, Double(f.size) / 1_073_741_824.0)
-                                Task {
-                                    await controller.updateConfig([
-                                        "model_source": "huggingface",
-                                        "model_repo": repo.id,
-                                        "model_file": f.filename,
-                                        "model_alias": repo.id.components(separatedBy: "/").last ?? "koino-llm",
-                                        "model_vram_gb": gb
-                                    ])
+                            if f.runnableOnColab != false {
+                                Button(L10n.t("models.use.colab", lang)) {
+                                    let gb = max(1.5, Double(f.size) / 1_073_741_824.0)
+                                    Task {
+                                        await controller.updateConfig([
+                                            "model_source": "huggingface",
+                                            "model_repo": repo.id,
+                                            "model_file": f.filename,
+                                            "model_alias": repo.id.components(separatedBy: "/").last ?? "koino-llm",
+                                            "model_vram_gb": gb
+                                        ])
+                                    }
                                 }
+                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                Button(L10n.t("models.dl.mac", lang)) {
+                                    Task { await controller.downloadHfToMac(repo: repo.id, filename: f.filename, sha256: f.sha256) }
+                                }
+                                .buttonStyle(StudioPrimaryButtonStyle())
+                            } else {
+                                Text("Safetensors")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
                             }
-                            .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
-                            Button(L10n.t("models.dl.mac", lang)) {
-                                Task { await controller.downloadHfToMac(repo: repo.id, filename: f.filename, sha256: f.sha256) }
-                            }
-                            .buttonStyle(StudioPrimaryButtonStyle())
                         }
                     }
                 }
@@ -247,58 +327,106 @@ struct ModelsAndHardwareView: View {
                 .studioPlate(StudioPalette.accent(scheme).opacity(0.08), radius: 9)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                ForEach(controller.catalogItems.prefix(10)) { item in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(item.id).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
-                            Spacer()
-                            Text(item.source).font(.system(size: 10.5, weight: .semibold))
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(StudioPalette.accent(scheme).opacity(0.15), in: Capsule())
-                        }
-                        Text(item.description).font(.system(size: 11.5)).foregroundStyle(StudioPalette.inkSecondary(scheme)).lineLimit(1)
-                        HStack {
-                            if item.source == "Hugging Face" {
-                                Button(L10n.t("models.inspect", lang)) {
-                                    Task { await controller.inspectHfRepo(item.id) }
+            if controller.catalogLoading {
+                ProgressView().padding(.vertical, 12)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    ForEach(controller.catalogItems) { item in
+                        let compat = item.effectiveCompatStatus
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(item.id).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
+                                Spacer()
+                                StudioStatusPill(text: item.compatLabel(lang), color: compatColor(compat))
+                            }
+                            HStack(spacing: 8) {
+                                Text(item.description)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                                    .lineLimit(1)
+                                Spacer()
+                                if item.downloads > 0 || item.likes > 0 {
+                                    Text(item.formattedPopularity)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                                        .fixedSize()
                                 }
-                                .buttonStyle(StudioPrimaryButtonStyle())
-                                Button(L10n.t("models.use.colab", lang)) {
-                                    let gb = max(2.5, Double(item.estimatedBytes) / 1_000_000_000.0)
-                                    Task {
-                                        await controller.updateConfig([
-                                            "model_source": "huggingface",
-                                            "model_repo": item.id,
-                                            "model_file": item.defaultFile,
-                                            "model_alias": item.displayName,
-                                            "model_vram_gb": gb
-                                        ])
+                            }
+                            HStack {
+                                if item.source == "Ollama" {
+                                    Button(L10n.t("models.pull.ollama", lang)) {
+                                        Task { await controller.pullOllamaModel(item.defaultFile) }
                                     }
-                                }
-                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
-                            } else {
-                                Button(L10n.t("models.pull.ollama", lang)) {
-                                    Task { await controller.pullOllamaModel(item.defaultFile) }
-                                }
-                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
-                                Button("Mac Ollama") {
-                                    Task {
-                                        await controller.updateConfig([
-                                            "execution_mode": "mac_local",
-                                            "model_source": "ollama",
-                                            "model_repo": item.id,
-                                            "model_file": item.defaultFile,
-                                            "model_alias": item.defaultFile
-                                        ])
+                                    .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                    Button("Mac Ollama") {
+                                        Task {
+                                            await controller.updateConfig([
+                                                "execution_mode": "mac_local",
+                                                "model_source": "ollama",
+                                                "model_repo": item.id,
+                                                "model_file": item.defaultFile,
+                                                "model_alias": item.defaultFile
+                                            ])
+                                        }
                                     }
+                                    .buttonStyle(StudioPrimaryButtonStyle())
+                                } else if compat == "gguf_ready" {
+                                    Button(L10n.t("models.inspect", lang)) {
+                                        Task { await controller.inspectHfRepo(item.id) }
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle())
+                                    Button(L10n.t("models.use.colab", lang)) {
+                                        let gb = max(2.5, Double(item.estimatedBytes) / 1_000_000_000.0)
+                                        Task {
+                                            await controller.updateConfig([
+                                                "model_source": "huggingface",
+                                                "model_repo": item.id,
+                                                "model_file": item.defaultFile,
+                                                "model_alias": item.displayName,
+                                                "model_vram_gb": gb
+                                            ])
+                                        }
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                } else if compat == "safetensors_needs_gguf" {
+                                    Button(L10n.t("models.inspect", lang)) {
+                                        Task { await controller.inspectHfRepo(item.id) }
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle())
+                                    Button(L10n.t("models.find.gguf", lang)) {
+                                        triggerFindGguf(item.ggufSearchHint ?? item.displayName)
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                } else {
+                                    Text(L10n.t("models.incompatible.note", lang))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(StudioPalette.failureInk(scheme))
+                                        .lineLimit(1)
                                 }
-                                .buttonStyle(StudioPrimaryButtonStyle())
                             }
                         }
+                        .padding(11)
+                        .studioPlate(radius: 10)
                     }
-                    .padding(11)
-                    .studioPlate(radius: 10)
+                }
+
+                if controller.catalogHasMore {
+                    HStack {
+                        Spacer()
+                        Button {
+                            Task { await controller.searchCatalog(query: searchQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder, append: true) }
+                        } label: {
+                            if controller.catalogLoadingMore {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label(L10n.t("models.loadmore", lang), systemImage: "arrow.down.circle")
+                            }
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle())
+                        .disabled(controller.catalogLoadingMore)
+                        Spacer()
+                    }
+                    .padding(.top, 6)
                 }
             }
         }

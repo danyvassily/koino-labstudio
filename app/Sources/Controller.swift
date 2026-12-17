@@ -17,6 +17,9 @@ final class StudioController {
 
     var catalogItems: [CatalogItem] = []
     var catalogLoading: Bool = false
+    var catalogLoadingMore: Bool = false
+    var catalogNextCursor: String?
+    var catalogHasMore: Bool = false
     var inspectedRepo: HfRepoInspectResponse?
     var inspectingRepo: Bool = false
     var isTestingModel: Bool = false
@@ -24,6 +27,7 @@ final class StudioController {
     private let controlPort: Int
     private var pollTask: Task<Void, Never>?
     private let session: URLSession
+    private let searchSession: URLSession
     private var hasAppliedInitialOnboardingCheck: Bool = false
 
     init(controlPort: Int? = nil, autoPoll: Bool = true, autoStartDaemon: Bool = true) {
@@ -33,6 +37,11 @@ final class StudioController {
         cfg.connectionProxyDictionary = [:]
         cfg.timeoutIntervalForRequest = 6
         self.session = URLSession(configuration: cfg)
+
+        let scfg = URLSessionConfiguration.ephemeral
+        scfg.connectionProxyDictionary = [:]
+        scfg.timeoutIntervalForRequest = 25
+        self.searchSession = URLSession(configuration: scfg)
 
         if autoPoll {
             pollTask = Task { [weak self] in
@@ -174,6 +183,28 @@ final class StudioController {
         _ = await postJSON("/onboarding/open-billing")
     }
 
+    func openColabNotebook() async {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/runtime/open-notebook") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = Data("{}".utf8)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            if (200...299).contains(code) {
+                let opened = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["url"] as? String ?? "https://colab.research.google.com/"
+                toastMessage = lang == "fr"
+                    ? "Notebook Colab ouvert (\(opened))."
+                    : "Opened Colab notebook (\(opened))."
+            } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let err = obj["error"] as? String {
+                taskError = err
+            }
+        } catch {
+            taskError = error.localizedDescription
+        }
+    }
+
     func refreshPrerequisites() async {
         _ = await postJSON("/onboarding/refresh")
     }
@@ -218,17 +249,51 @@ final class StudioController {
         _ = await postJSON("/system/launchd", payload: ["enabled": enabled])
     }
 
-    func searchCatalog(query: String, source: String = "all", ggufOnly: Bool = false) async {
-        catalogLoading = true
-        defer { catalogLoading = false }
+    func searchCatalog(
+        query: String,
+        source: String = "all",
+        ggufOnly: Bool = true,
+        sort: String = "trending",
+        limit: Int = 40,
+        append: Bool = false
+    ) async {
+        if append {
+            guard !catalogLoadingMore, catalogHasMore, let cursor = catalogNextCursor, !cursor.isEmpty else { return }
+            catalogLoadingMore = true
+        } else {
+            catalogLoading = true
+            catalogNextCursor = nil
+            catalogHasMore = false
+        }
+        defer {
+            if append {
+                catalogLoadingMore = false
+            } else {
+                catalogLoading = false
+            }
+        }
         let qEsc = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         let sEsc = source.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "all"
+        let sortEsc = sort.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "trending"
         let gFlag = ggufOnly ? "1" : "0"
-        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/catalog?q=\(qEsc)&source=\(sEsc)&gguf=\(gFlag)") else { return }
+        var urlStr = "http://127.0.0.1:\(controlPort)/models/catalog?q=\(qEsc)&source=\(sEsc)&gguf=\(gFlag)&sort=\(sortEsc)&limit=\(limit)"
+        if append, let cursor = catalogNextCursor,
+           let cEsc = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            urlStr += "&cursor=\(cEsc)"
+        }
+        guard let url = URL(string: urlStr) else { return }
         do {
-            let (data, _) = try await session.data(from: url)
+            let (data, _) = try await searchSession.data(from: url)
             let decoded = try JSONDecoder().decode(CatalogResponse.self, from: data)
-            self.catalogItems = decoded.items
+            if append {
+                let existing = Set(catalogItems.map { "\($0.source)::\($0.id.lowercased())" })
+                let fresh = decoded.items.filter { !existing.contains("\($0.source)::\($0.id.lowercased())") }
+                catalogItems.append(contentsOf: fresh)
+            } else {
+                catalogItems = decoded.items
+            }
+            catalogNextCursor = decoded.nextCursor
+            catalogHasMore = (decoded.hasMore ?? false) && !(decoded.nextCursor ?? "").isEmpty
         } catch {
             self.taskError = error.localizedDescription
         }
@@ -240,7 +305,7 @@ final class StudioController {
         let rEsc = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/hf/inspect?repo=\(rEsc)") else { return }
         do {
-            let (data, resp) = try await session.data(from: url)
+            let (data, resp) = try await searchSession.data(from: url)
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 self.inspectedRepo = try JSONDecoder().decode(HfRepoInspectResponse.self, from: data)
             } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

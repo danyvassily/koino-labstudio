@@ -50,6 +50,10 @@ pub struct CatalogItem {
     pub default_file: String,
     pub local_state: String,
     pub description: String,
+    pub compat_status: String,
+    pub compat_label_en: String,
+    pub compat_label_fr: String,
+    pub gguf_search_hint: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +62,8 @@ pub struct HfFileInfo {
     pub size: u64,
     pub sha256: Option<String>,
     pub quant_label: String,
+    pub runnable_on_colab: bool,
+    pub shard_count: u32,
 }
 
 pub fn models_storage_dir(state: &SharedState) -> PathBuf {
@@ -365,30 +371,151 @@ pub fn start_ollama_pull(state: Arc<SharedState>, model: String) -> Result<Strin
     Ok(format!("{{\"ok\":true,\"task_id\":\"{}\"}}", escape_json(&tid_ret)))
 }
 
+pub fn classify_hf_compatibility(
+    id: &str,
+    pipeline: &str,
+    tags: &[String],
+    gguf_filter_active: bool,
+) -> (String, String, String, Option<String>) {
+    const NON_LLM_PIPELINES: &[&str] = &[
+        "text-to-image",
+        "image-to-image",
+        "text-to-video",
+        "text-to-audio",
+        "text-to-speech",
+        "automatic-speech-recognition",
+        "audio-classification",
+        "image-classification",
+        "object-detection",
+        "feature-extraction",
+        "sentence-similarity",
+        "depth-estimation",
+        "fill-mask",
+        "token-classification",
+        "image-segmentation",
+        "zero-shot-image-classification",
+    ];
+    let p_low = pipeline.to_ascii_lowercase();
+    let id_low = id.to_ascii_lowercase();
+    let has_gguf = gguf_filter_active
+        || tags.iter().any(|t| t.eq_ignore_ascii_case("gguf"))
+        || id_low.contains("gguf");
+
+    if NON_LLM_PIPELINES.contains(&p_low.as_str())
+        || tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("diffusers") || t.eq_ignore_ascii_case("stable-diffusion"))
+    {
+        return (
+            "incompatible".to_string(),
+            "Non-LLM · Image/Audio".to_string(),
+            "Non-LLM · Image/Audio".to_string(),
+            None,
+        );
+    }
+
+    let is_mlx = !has_gguf
+        && (tags.iter().any(|t| t.eq_ignore_ascii_case("mlx"))
+            || id_low.contains("-mlx")
+            || id_low.contains("/mlx"));
+    if is_mlx {
+        return (
+            "incompatible".to_string(),
+            "MLX Only (Apple Silicon)".to_string(),
+            "MLX uniquement (Mac)".to_string(),
+            None,
+        );
+    }
+
+    if has_gguf {
+        return (
+            "gguf_ready".to_string(),
+            "GGUF Ready · Colab".to_string(),
+            "Prêt GGUF · Colab".to_string(),
+            None,
+        );
+    }
+
+    let hint = id.split('/').next_back().unwrap_or(id).trim().to_string();
+    (
+        "safetensors_needs_gguf".to_string(),
+        "Safetensors · Find GGUF".to_string(),
+        "Safetensors · Chercher GGUF".to_string(),
+        (!hint.is_empty()).then_some(hint),
+    )
+}
+
+fn is_valid_hf_cursor(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= 512
+        && c.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'%' | b'=' | b'+' | b'/')
+        })
+}
+
+pub fn extract_hf_next_cursor(headers: &str) -> Option<String> {
+    for line in headers.lines() {
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("link") {
+            continue;
+        }
+        for segment in val.split(',') {
+            let low = segment.to_ascii_lowercase();
+            if !(low.contains("rel=\"next\"") || low.contains("rel='next'") || low.contains("rel=next")) {
+                continue;
+            }
+            let Some(lt) = segment.find('<') else {
+                continue;
+            };
+            let Some(gt_rel) = segment[lt + 1..].find('>') else {
+                continue;
+            };
+            let url = &segment[lt + 1..lt + 1 + gt_rel];
+            if let Some(c_pos) = url.find("cursor=") {
+                let raw_c = &url[c_pos + 7..];
+                let cursor = raw_c.split('&').next().unwrap_or("").trim();
+                if is_valid_hf_cursor(cursor) {
+                    return Some(cursor.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn search_catalog(
     state: &Arc<SharedState>,
     raw_query: &str,
     source_filter: &str,
     gguf_only: bool,
+    sort: &str,
+    limit: usize,
+    cursor: Option<&str>,
 ) -> String {
     let normalized = normalize_hf_repo_input(raw_query);
     let query = normalized.trim();
     let local_records = state.inner.lock().expect("state").local_models.clone();
-    let ollama = inspect_ollama_runtime();
     let mut items: Vec<CatalogItem> = Vec::new();
+    let mut next_cursor: Option<String> = None;
 
     // 1. Live Hugging Face Search — COMPLETELY UNRESTRICTED across ALL public & open-weight models
-    //    (including uncensored, abliterated, Dolphin, Huihui, DavidAU, Bartowski, Unsloth, etc.)
+    //    with cursor pagination & honest compatibility badges.
     if source_filter == "all" || source_filter == "Hugging Face" {
         let tok = read_hf_token(state);
-        if let Ok(hf_items) = fetch_hf_search(query, gguf_only, &local_records, tok.as_deref()) {
+        if let Ok((hf_items, hf_next)) =
+            fetch_hf_search(query, gguf_only, sort, limit, cursor, &local_records, tok.as_deref())
+        {
             items.extend(hf_items);
+            next_cursor = hf_next;
         }
     }
 
-    // 2. Installed Local Ollama models + Live Ollama.com registry search (when querying)
+    // 2. Installed Local Ollama models + Live Ollama.com registry search (first page only)
     let q_low = query.to_ascii_lowercase();
-    if source_filter == "all" || source_filter == "Ollama" {
+    if cursor.is_none() && (source_filter == "all" || source_filter == "Ollama") {
+        let ollama = inspect_ollama_runtime();
         for om in &ollama.models {
             if !q_low.is_empty() && !om.name.to_ascii_lowercase().contains(&q_low) {
                 continue;
@@ -408,6 +535,10 @@ pub fn search_catalog(
                 default_file: om.name.clone(),
                 local_state: "downloaded".to_string(),
                 description: "Installed locally in Ollama (~/.ollama/models).".to_string(),
+                compat_status: "ollama_ready".to_string(),
+                compat_label_en: "Ollama Ready · Mac".to_string(),
+                compat_label_fr: "Prêt Ollama · Mac".to_string(),
+                gguf_search_hint: None,
             });
         }
         if !query.is_empty()
@@ -421,8 +552,8 @@ pub fn search_catalog(
         }
     }
 
-    // 3. Fallback / quick-start presets when offline or before user types a query
-    if items.is_empty() || query.is_empty() {
+    // 3. Fallback / quick-start presets when offline or on initial blank view (first page only)
+    if cursor.is_none() && (items.is_empty() || query.is_empty()) {
         for p in model_presets() {
             if !items.iter().any(|e| e.id.eq_ignore_ascii_case(p.repo)) {
                 items.push(CatalogItem {
@@ -440,6 +571,10 @@ pub fn search_catalog(
                     default_file: p.filename.to_string(),
                     local_state: resolve_local_state(p.repo, &local_records),
                     description: format!("{} ({})", p.description_en, p.category),
+                    compat_status: "gguf_ready".to_string(),
+                    compat_label_en: "GGUF Ready · Colab".to_string(),
+                    compat_label_fr: "Prêt GGUF · Colab".to_string(),
+                    gguf_search_hint: None,
                 });
             }
         }
@@ -450,6 +585,10 @@ pub fn search_catalog(
         .filter(|it| source_filter == "all" || it.source.eq_ignore_ascii_case(source_filter))
         .collect();
 
+    let sort_used = normalize_hf_sort(sort, query);
+    let has_more = next_cursor.is_some();
+    let total_returned = filtered.len();
+
     let json = array_json(&filtered, |it| {
         let formats = array_json(&it.formats, |f| format!("\"{}\"", escape_json(f)));
         format!(
@@ -457,7 +596,8 @@ pub fn search_catalog(
                 "{{",
                 "\"id\":\"{}\",\"display_name\":\"{}\",\"author\":\"{}\",\"source\":\"{}\",",
                 "\"usage\":\"{}\",\"formats\":{},\"license\":\"{}\",\"downloads\":{},\"likes\":{},",
-                "\"gated\":{},\"estimated_bytes\":{},\"default_file\":\"{}\",\"local_state\":\"{}\",\"description\":\"{}\"",
+                "\"gated\":{},\"estimated_bytes\":{},\"default_file\":\"{}\",\"local_state\":\"{}\",\"description\":\"{}\",",
+                "\"compat_status\":\"{}\",\"compat_label_en\":\"{}\",\"compat_label_fr\":\"{}\",\"gguf_search_hint\":{}",
                 "}}"
             ),
             escape_json(&it.id),
@@ -474,33 +614,64 @@ pub fn search_catalog(
             escape_json(&it.default_file),
             escape_json(&it.local_state),
             escape_json(&it.description),
+            escape_json(&it.compat_status),
+            escape_json(&it.compat_label_en),
+            escape_json(&it.compat_label_fr),
+            opt_json_str(it.gguf_search_hint.as_deref()),
         )
     });
-    format!("{{\"items\":{json}}}")
+    format!(
+        "{{\"items\":{json},\"next_cursor\":{},\"has_more\":{has_more},\"total_returned\":{total_returned},\"sort\":\"{}\"}}",
+        opt_json_str(next_cursor.as_deref()),
+        escape_json(sort_used)
+    )
+}
+
+fn normalize_hf_sort<'a>(sort: &str, query: &str) -> &'a str {
+    match sort.trim() {
+        "trending" | "trendingScore" => "trendingScore",
+        "downloads" => "downloads",
+        "likes" => "likes",
+        "recent" | "lastModified" => "lastModified",
+        _ => {
+            if query.is_empty() {
+                "trendingScore"
+            } else {
+                "downloads"
+            }
+        }
+    }
 }
 
 fn fetch_hf_search(
     query: &str,
     gguf_only: bool,
+    sort: &str,
+    limit: usize,
+    cursor: Option<&str>,
     records: &[LocalModelRecord],
     hf_token: Option<&str>,
-) -> Result<Vec<CatalogItem>, String> {
+) -> Result<(Vec<CatalogItem>, Option<String>), String> {
     let encoded = percent_encode(query);
-    let url = if query.is_empty() {
-        format!(
-            "https://huggingface.co/api/models?{}sort=trendingScore&direction=-1&limit=25&full=true",
-            if gguf_only { "filter=gguf&" } else { "" }
-        )
-    } else {
-        format!(
-            "https://huggingface.co/api/models?search={encoded}&{}sort=downloads&direction=-1&limit=30&full=true",
-            if gguf_only { "filter=gguf&" } else { "" }
-        )
-    };
-    let raw = curl_get(&url, hf_token)?;
+    let sort_key = normalize_hf_sort(sort, query);
+    let clean_limit = limit.clamp(10, 100);
+    let mut url = String::from("https://huggingface.co/api/models?");
+    if !query.is_empty() {
+        url.push_str(&format!("search={encoded}&"));
+    }
+    if gguf_only {
+        url.push_str("filter=gguf&");
+    }
+    url.push_str(&format!("sort={sort_key}&direction=-1&limit={clean_limit}"));
+    if let Some(c) = cursor.map(str::trim).filter(|c| is_valid_hf_cursor(c)) {
+        url.push_str(&format!("&cursor={c}"));
+    }
+
+    let (headers, raw) = curl_get_with_headers(&url, hf_token)?;
+    let next_cursor = extract_hf_next_cursor(&headers);
     let val = parse_json(&raw)?;
     let Some(arr) = val.as_array() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), next_cursor));
     };
     let mut out = Vec::new();
     for item in arr {
@@ -544,6 +715,8 @@ fn fetch_hf_search(
         } else {
             "text"
         };
+        let (compat_status, compat_label_en, compat_label_fr, gguf_search_hint) =
+            classify_hf_compatibility(id, pipeline, &tags, gguf_only);
         out.push(CatalogItem {
             id: id.to_string(),
             display_name: id.split('/').next_back().unwrap_or(id).to_string(),
@@ -563,9 +736,13 @@ fn fetch_hf_search(
             } else {
                 format!("Pipeline: {pipeline}")
             },
+            compat_status,
+            compat_label_en,
+            compat_label_fr,
+            gguf_search_hint,
         });
     }
-    Ok(out)
+    Ok((out, next_cursor))
 }
 
 fn fetch_ollama_registry_search(query: &str) -> Result<Vec<CatalogItem>, String> {
@@ -623,9 +800,86 @@ pub fn parse_ollama_search_html(html: &str) -> Vec<CatalogItem> {
             default_file: format!("{slug}:latest"),
             local_state: "not_installed".to_string(),
             description: format!("Ollama registry — pull `{slug}` on Mac or inspect HF/GGUF for Colab."),
+            compat_status: "ollama_ready".to_string(),
+            compat_label_en: "Ollama Ready · Mac".to_string(),
+            compat_label_fr: "Prêt Ollama · Mac".to_string(),
+            gguf_search_hint: None,
         });
         if out.len() >= 20 {
             break;
+        }
+    }
+    out
+}
+
+pub fn parse_gguf_shard_info(filename: &str) -> Option<(String, u32, u32)> {
+    let lower = filename.to_ascii_lowercase();
+    if !lower.ends_with(".gguf") {
+        return None;
+    }
+    let stem = &filename[..filename.len() - 5];
+    let (left, total_str) = stem.rsplit_once("-of-")?;
+    if total_str.len() != 5 || !total_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dash_pos = left.len().checked_sub(6)?;
+    if left.as_bytes()[dash_pos] != b'-' {
+        return None;
+    }
+    let part_str = &left[dash_pos + 1..];
+    if !part_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let part: u32 = part_str.parse().ok()?;
+    let total: u32 = total_str.parse().ok()?;
+    if total >= 2 && part >= 1 && part <= total {
+        Some((left[..dash_pos].to_string(), part, total))
+    } else {
+        None
+    }
+}
+
+pub fn group_gguf_shards(files: Vec<HfFileInfo>) -> Vec<HfFileInfo> {
+    enum Entry {
+        Single(HfFileInfo),
+        ShardGroup(String, u32),
+    }
+    let mut order: Vec<Entry> = Vec::new();
+    let mut groups: std::collections::HashMap<(String, u32), (u64, Option<HfFileInfo>)> =
+        std::collections::HashMap::new();
+
+    for f in files {
+        if let Some((prefix, part, total)) = parse_gguf_shard_info(&f.filename) {
+            let key = (prefix.to_ascii_lowercase(), total);
+            if !groups.contains_key(&key) {
+                order.push(Entry::ShardGroup(key.0.clone(), key.1));
+                groups.insert(key.clone(), (0, None));
+            }
+            if let Some(entry) = groups.get_mut(&key) {
+                entry.0 = entry.0.saturating_add(f.size);
+                if part == 1 {
+                    entry.1 = Some(f);
+                }
+            }
+        } else {
+            order.push(Entry::Single(f));
+        }
+    }
+
+    let mut out = Vec::new();
+    for item in order {
+        match item {
+            Entry::Single(f) => out.push(f),
+            Entry::ShardGroup(p, total) => {
+                if let Some((total_size, Some(mut first))) = groups.remove(&(p, total)) {
+                    if total_size > 0 {
+                        first.size = total_size;
+                    }
+                    first.shard_count = total;
+                    first.quant_label = format!("{} ({} parts)", first.quant_label, total);
+                    out.push(first);
+                }
+            }
         }
     }
     out
@@ -645,6 +899,12 @@ pub fn inspect_hf_repo(state: &SharedState, raw_repo: &str) -> Result<String, St
     }
     let author = val.get("author").and_then(|v| v.as_str()).unwrap_or("");
     let sha = val.get("sha").and_then(|v| v.as_str()).unwrap_or("main");
+    let pipeline = val.get("pipeline_tag").and_then(|v| v.as_str()).unwrap_or("");
+    let tags: Vec<String> = val
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
     let gated = val
         .get("gated")
         .map(|g| match g {
@@ -660,7 +920,8 @@ pub fn inspect_hf_repo(state: &SharedState, raw_repo: &str) -> Result<String, St
             let Some(name) = sib.get("rfilename").and_then(|v| v.as_str()) else {
                 continue;
             };
-            if !(name.ends_with(".gguf") || name.ends_with(".safetensors")) {
+            let lower = name.to_ascii_lowercase();
+            if !(lower.ends_with(".gguf") || lower.ends_with(".safetensors")) {
                 continue;
             }
             let size = sib
@@ -679,25 +940,39 @@ pub fn inspect_hf_repo(state: &SharedState, raw_repo: &str) -> Result<String, St
                 size,
                 sha256,
                 quant_label,
+                runnable_on_colab: lower.ends_with(".gguf"),
+                shard_count: 1,
             });
         }
     }
 
+    let files = group_gguf_shards(files);
+    let has_gguf = files.iter().any(|f| f.runnable_on_colab);
+    let (compat_status, compat_label_en, compat_label_fr, gguf_search_hint) =
+        classify_hf_compatibility(&clean, pipeline, &tags, has_gguf);
+
     let files_json = array_json(&files, |f| {
         format!(
-            "{{\"filename\":\"{}\",\"size\":{},\"sha256\":{},\"quant\":\"{}\"}}",
+            "{{\"filename\":\"{}\",\"size\":{},\"sha256\":{},\"quant\":\"{}\",\"runnable_on_colab\":{},\"shard_count\":{}}}",
             escape_json(&f.filename),
             f.size,
             opt_json_str(f.sha256.as_deref()),
             escape_json(&f.quant_label),
+            f.runnable_on_colab,
+            f.shard_count,
         )
     });
     Ok(format!(
-        "{{\"id\":\"{}\",\"author\":\"{}\",\"revision\":\"{}\",\"gated\":{},\"files\":{}}}",
+        "{{\"id\":\"{}\",\"author\":\"{}\",\"revision\":\"{}\",\"gated\":{},\"has_gguf\":{},\"compat_status\":\"{}\",\"compat_label_en\":\"{}\",\"compat_label_fr\":\"{}\",\"gguf_search_hint\":{},\"files\":{}}}",
         escape_json(&clean),
         escape_json(author),
         escape_json(sha),
         gated,
+        has_gguf,
+        escape_json(&compat_status),
+        escape_json(&compat_label_en),
+        escape_json(&compat_label_fr),
+        opt_json_str(gguf_search_hint.as_deref()),
         files_json
     ))
 }
@@ -873,7 +1148,7 @@ fn resolve_local_state(id: &str, records: &[LocalModelRecord]) -> String {
 
 fn curl_get(url: &str, token: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args(["-sS", "-L", "--max-time", "12"]);
+    cmd.args(["-sS", "-L", "--max-time", "18"]);
     if token.is_some() {
         cmd.args(["--config", "-"]).stdin(Stdio::piped());
     } else {
@@ -891,6 +1166,42 @@ fn curl_get(url: &str, token: Option<&str>) -> Result<String, String> {
         return Err(sanitize_text(&String::from_utf8_lossy(&out.stderr)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn curl_get_with_headers(url: &str, token: Option<&str>) -> Result<(String, String), String> {
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args(["-sS", "-L", "-D", "-", "--max-time", "18"]);
+    if token.is_some() {
+        cmd.args(["--config", "-"]).stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(tok) = token
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(format!("header = \"Authorization: Bearer {tok}\"\n").as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(sanitize_text(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut rest = raw.as_str();
+    let mut last_headers = String::new();
+    while rest.starts_with("HTTP/") {
+        if let Some((hdr, body_part)) = rest.split_once("\r\n\r\n") {
+            last_headers = hdr.to_string();
+            rest = body_part;
+        } else if let Some((hdr, body_part)) = rest.split_once("\n\n") {
+            last_headers = hdr.to_string();
+            rest = body_part;
+        } else {
+            break;
+        }
+    }
+    Ok((last_headers, rest.to_string()))
 }
 
 fn compute_sha256(path: &Path) -> Option<String> {

@@ -92,11 +92,18 @@ t0 = time.monotonic()
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
-    assert st["version"] == "1.2.0", st["version"]
+    assert st["version"] == "1.3.0", st["version"]
     assert "claude_mcp_ready" in st["prerequisites"]
     assert st["prerequisites"]["secret_vault_ready"] is True
     assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
     print(f"SMOKE_STATUS_OK ({dt_ms:.1f} ms)")
+
+with opener.open("http://127.0.0.1:18689/models/catalog?q=&source=all&gguf=1&sort=trending&limit=20", timeout=10) as r:
+    cat = json.loads(r.read().decode())
+    assert "items" in cat and len(cat["items"]) > 0, "Empty catalog"
+    assert "has_more" in cat and "total_returned" in cat, cat.keys()
+    assert all("compat_status" in it for it in cat["items"])
+    print(f"SMOKE_CATALOG_OK ({cat['total_returned']} items, has_more={cat['has_more']})")
 
 req_tok = urllib.request.Request("http://127.0.0.1:18689/secrets/hf-token", data=b'{"value":"hf_dummy_smoke_token"}', method="POST")
 with opener.open(req_tok, timeout=2) as r:

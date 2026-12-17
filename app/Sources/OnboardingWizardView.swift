@@ -6,6 +6,7 @@ struct OnboardingWizardView: View {
 
     @State private var modelQuery: String = ""
     @State private var sourceFilter: String = "all"
+    @State private var sortOrder: String = "trending"
     @State private var ggufOnly: Bool = true
     @State private var customOllamaTag: String = ""
     @State private var hfTokenDraft: String = ""
@@ -38,8 +39,17 @@ struct OnboardingWizardView: View {
         .onAppear {
             remoteMcpDraft = controller.status?.config.remoteMcpUrl ?? ""
             if controller.catalogItems.isEmpty {
-                Task { await controller.searchCatalog(query: "", source: "all", ggufOnly: false) }
+                Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
             }
+        }
+        .onChange(of: sourceFilter) { _, newSource in
+            Task { await controller.searchCatalog(query: modelQuery, source: newSource, ggufOnly: ggufOnly, sort: sortOrder) }
+        }
+        .onChange(of: ggufOnly) { _, newGguf in
+            Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: newGguf, sort: sortOrder) }
+        }
+        .onChange(of: sortOrder) { _, newSort in
+            Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: newSort) }
         }
     }
 
@@ -206,6 +216,13 @@ struct OnboardingWizardView: View {
                 }
                 .buttonStyle(StudioPrimaryButtonStyle())
 
+                Button {
+                    Task { await controller.openColabNotebook() }
+                } label: {
+                    Label(L10n.t("gateway.open.notebook", lang), systemImage: "safari")
+                }
+                .buttonStyle(StudioPrimaryButtonStyle())
+
                 Spacer()
 
                 Button {
@@ -350,6 +367,22 @@ struct OnboardingWizardView: View {
         }
     }
 
+    private func onbCompatColor(_ status: String) -> Color {
+        switch status {
+        case "gguf_ready": return StudioPalette.successInk(scheme)
+        case "ollama_ready": return StudioPalette.accent(scheme)
+        case "safetensors_needs_gguf": return StudioPalette.warningInk(scheme)
+        default: return StudioPalette.failureInk(scheme)
+        }
+    }
+
+    private func triggerOnbFindGguf(_ hint: String) {
+        modelQuery = hint
+        sourceFilter = "Hugging Face"
+        ggufOnly = true
+        Task { await controller.searchCatalog(query: hint, source: "Hugging Face", ggufOnly: true, sort: sortOrder) }
+    }
+
     private var step4AllModels: some View {
         let cfg = controller.status?.config
         return VStack(alignment: .leading, spacing: 12) {
@@ -363,7 +396,7 @@ struct OnboardingWizardView: View {
                 TextField(L10n.t("models.search.ph", lang), text: $modelQuery)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly) }
+                        Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
                     }
 
                 Picker("Source", selection: $sourceFilter) {
@@ -372,13 +405,22 @@ struct OnboardingWizardView: View {
                     Text("Ollama").tag("Ollama")
                 }
                 .labelsHidden()
-                .frame(width: 120)
+                .frame(width: 118)
+
+                Picker("Sort", selection: $sortOrder) {
+                    Text(L10n.t("models.sort.trending", lang)).tag("trending")
+                    Text(L10n.t("models.sort.downloads", lang)).tag("downloads")
+                    Text(L10n.t("models.sort.likes", lang)).tag("likes")
+                    Text(L10n.t("models.sort.recent", lang)).tag("recent")
+                }
+                .labelsHidden()
+                .frame(width: 118)
 
                 Toggle(L10n.t("models.gguf.only", lang), isOn: $ggufOnly)
                     .font(.system(size: 12))
 
                 Button(L10n.t("models.search.btn", lang)) {
-                    Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly) }
+                    Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
                 }
                 .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
             }
@@ -396,7 +438,7 @@ struct OnboardingWizardView: View {
                 ForEach(["abliterated", "uncensored", "dolphin", "qwen3", "deepseek", "llama"], id: \.self) { tag in
                     Button(tag) {
                         modelQuery = tag
-                        Task { await controller.searchCatalog(query: tag, source: sourceFilter, ggufOnly: ggufOnly) }
+                        Task { await controller.searchCatalog(query: tag, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder) }
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -405,7 +447,11 @@ struct OnboardingWizardView: View {
                     .background(StudioPalette.elevated(scheme), in: Capsule())
                 }
                 Spacer()
-                Text("\(lang == "fr" ? "Modèle sélectionné" : "Selected"): \(cfg?.modelRepo ?? "—") / \(cfg?.modelFile ?? "")")
+                StudioStatusPill(
+                    text: "\(controller.catalogItems.count) " + (lang == "fr" ? "modèles" : "models"),
+                    color: StudioPalette.accent(scheme)
+                )
+                Text("\(lang == "fr" ? "Sélectionné" : "Selected"): \(cfg?.modelRepo ?? "—")")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudioPalette.successInk(scheme))
                     .lineLimit(1)
@@ -415,25 +461,36 @@ struct OnboardingWizardView: View {
                 ProgressView().padding(.vertical, 8)
             } else {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ForEach(controller.catalogItems.prefix(8)) { item in
+                    ForEach(controller.catalogItems) { item in
+                        let compat = item.effectiveCompatStatus
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(item.id)
                                     .font(.system(size: 12.5, weight: .bold))
                                     .lineLimit(1)
                                 Spacer()
-                                Text(item.source)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(StudioPalette.accent(scheme).opacity(0.16), in: Capsule())
+                                StudioStatusPill(text: item.compatLabel(lang), color: onbCompatColor(compat))
                             }
-                            Text(item.description)
-                                .font(.system(size: 11))
-                                .foregroundStyle(StudioPalette.inkSecondary(scheme))
-                                .lineLimit(1)
                             HStack(spacing: 8) {
-                                if item.source == "Hugging Face" {
+                                Text(item.description)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                                    .lineLimit(1)
+                                Spacer()
+                                if item.downloads > 0 || item.likes > 0 {
+                                    Text(item.formattedPopularity)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(StudioPalette.inkSecondary(scheme))
+                                        .fixedSize()
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                if item.source == "Ollama" {
+                                    Button(L10n.t("models.pull.ollama", lang)) {
+                                        Task { await controller.pullOllamaModel(item.defaultFile) }
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                } else if compat == "gguf_ready" {
                                     Button(L10n.t("models.inspect", lang)) {
                                         Task { await controller.inspectHfRepo(item.id) }
                                     }
@@ -451,11 +508,20 @@ struct OnboardingWizardView: View {
                                         }
                                     }
                                     .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
-                                } else {
-                                    Button(L10n.t("models.pull.ollama", lang)) {
-                                        Task { await controller.pullOllamaModel(item.defaultFile) }
+                                } else if compat == "safetensors_needs_gguf" {
+                                    Button(L10n.t("models.inspect", lang)) {
+                                        Task { await controller.inspectHfRepo(item.id) }
+                                    }
+                                    .buttonStyle(StudioPrimaryButtonStyle())
+                                    Button(L10n.t("models.find.gguf", lang)) {
+                                        triggerOnbFindGguf(item.ggufSearchHint ?? item.displayName)
                                     }
                                     .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                                } else {
+                                    Text(L10n.t("models.incompatible.note", lang))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(StudioPalette.failureInk(scheme))
+                                        .lineLimit(1)
                                 }
                             }
                         }
@@ -463,34 +529,86 @@ struct OnboardingWizardView: View {
                         .studioPlate(radius: 10)
                     }
                 }
+
+                if controller.catalogHasMore {
+                    HStack {
+                        Spacer()
+                        Button {
+                            Task { await controller.searchCatalog(query: modelQuery, source: sourceFilter, ggufOnly: ggufOnly, sort: sortOrder, append: true) }
+                        } label: {
+                            if controller.catalogLoadingMore {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label(L10n.t("models.loadmore", lang), systemImage: "arrow.down.circle")
+                            }
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle())
+                        .disabled(controller.catalogLoadingMore)
+                        Spacer()
+                    }
+                    .padding(.top, 4)
+                }
             }
 
             if let repo = controller.inspectedRepo {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(repo.id) — \(repo.files.count) files")
-                        .font(.system(size: 12.5, weight: .bold))
-                    ForEach(repo.files.prefix(5)) { f in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(repo.id) — \(repo.files.count) files")
+                            .font(.system(size: 12.5, weight: .bold))
+                        if let label = repo.compatLabel(lang) {
+                            StudioStatusPill(text: label, color: onbCompatColor(repo.compatStatus ?? "gguf_ready"))
+                        }
+                        Spacer()
+                    }
+                    if repo.hasGguf == false {
+                        HStack(spacing: 10) {
+                            Text(L10n.t("models.noguf.banner", lang))
+                                .font(.system(size: 12))
+                                .foregroundStyle(StudioPalette.warningInk(scheme))
+                            Spacer()
+                            if let hint = repo.ggufSearchHint, !hint.isEmpty {
+                                Button(L10n.t("models.find.gguf", lang)) {
+                                    triggerOnbFindGguf(hint)
+                                }
+                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                            }
+                        }
+                        .padding(8)
+                        .background(StudioPalette.warningInk(scheme).opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    ForEach(repo.files) { f in
                         HStack {
                             Text(f.filename)
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .lineLimit(1)
+                            Text(f.quant)
+                                .font(.system(size: 10.5, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(StudioPalette.elevated(scheme), in: Capsule())
                             Spacer()
                             Text(String(format: "%.2f GB", Double(f.size) / 1_073_741_824.0))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(StudioPalette.inkSecondary(scheme))
-                            Button(L10n.t("models.use.colab", lang)) {
-                                let gb = max(1.5, Double(f.size) / 1_073_741_824.0)
-                                Task {
-                                    await controller.updateConfig([
-                                        "model_source": "huggingface",
-                                        "model_repo": repo.id,
-                                        "model_file": f.filename,
-                                        "model_alias": repo.id.components(separatedBy: "/").last ?? "koino-llm",
-                                        "model_vram_gb": gb
-                                    ])
+                            if f.runnableOnColab != false {
+                                Button(L10n.t("models.use.colab", lang)) {
+                                    let gb = max(1.5, Double(f.size) / 1_073_741_824.0)
+                                    Task {
+                                        await controller.updateConfig([
+                                            "model_source": "huggingface",
+                                            "model_repo": repo.id,
+                                            "model_file": f.filename,
+                                            "model_alias": repo.id.components(separatedBy: "/").last ?? "koino-llm",
+                                            "model_vram_gb": gb
+                                        ])
+                                    }
                                 }
+                                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
+                            } else {
+                                Text("Safetensors")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(StudioPalette.inkSecondary(scheme))
                             }
-                            .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
                         }
                     }
                 }

@@ -199,6 +199,20 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             thread::spawn(move || colab_runtime::stop_runtime(st));
             write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
         }
+        ("POST", "/runtime/open-notebook") => match colab_runtime::open_colab_notebook(&state) {
+            Ok(url) => write_json(
+                &mut stream,
+                200,
+                "OK",
+                &format!("{{\"ok\":true,\"url\":\"{}\"}}", escape_json(&url)),
+            ),
+            Err(e) => write_json(
+                &mut stream,
+                500,
+                "Internal Server Error",
+                &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+            ),
+        },
         ("POST", "/runtime/test-inference") => {
             let cfg = state.config.read().expect("config").clone();
             let started = std::time::Instant::now();
@@ -237,7 +251,17 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             let q = query_param(query, "q").unwrap_or_default();
             let src = query_param(query, "source").unwrap_or_else(|| "all".to_string());
             let gguf = query_param(query, "gguf").map(|v| v == "1" || v == "true").unwrap_or(false);
-            write_json(&mut stream, 200, "OK", &models_hub::search_catalog(&state, &q, &src, gguf));
+            let sort = query_param(query, "sort").unwrap_or_default();
+            let limit = query_param(query, "limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(40);
+            let cursor = query_param(query, "cursor").filter(|s| !s.trim().is_empty());
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &models_hub::search_catalog(&state, &q, &src, gguf, &sort, limit, cursor.as_deref()),
+            );
         }
         ("GET", "/models/hf/inspect") => {
             let repo = query_param(query, "repo").unwrap_or_default();

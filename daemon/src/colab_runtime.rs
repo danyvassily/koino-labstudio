@@ -346,6 +346,57 @@ pub fn open_colab_billing() {
         .spawn();
 }
 
+pub fn resolve_colab_notebook_url(state: &Arc<SharedState>) -> String {
+    let (st, sess) = {
+        let g = state.inner.lock().expect("state");
+        (g.state, g.session_name.clone())
+    };
+    if !state.no_colab.load(Ordering::Relaxed)
+        && st == ServerState::Running
+        && let Some(sess_name) = sess
+        && let Some(colab) = find_binary("colab")
+        && let Ok(mut child) = Command::new(&colab)
+            .env("PATH", augmented_path())
+            .args(["url", "--session", &sess_name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    {
+        for _ in 0..50 {
+            if let Ok(Some(exit)) = child.try_wait() {
+                if exit.success()
+                    && let Some(mut so) = child.stdout.take()
+                {
+                    let mut txt = String::new();
+                    let _ = std::io::Read::read_to_string(&mut so, &mut txt);
+                    if let Some(found) = txt
+                        .split_whitespace()
+                        .find(|tok| tok.starts_with("https://"))
+                    {
+                        return found.to_string();
+                    }
+                }
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    "https://colab.research.google.com/".to_string()
+}
+
+pub fn open_colab_notebook(state: &Arc<SharedState>) -> Result<String, String> {
+    let url = resolve_colab_notebook_url(state);
+    Command::new("/usr/bin/open")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| format!("Failed to open browser: {e}"))?;
+    state.push_log(&format!("Opened Google Colab notebook in browser: {url}"));
+    Ok(url)
+}
+
 /// Ensures a dedicated 0600 Ed25519 SSH key pair exists inside KOINO's data directory so users on fresh Macs
 /// without `~/.ssh/id_ed25519` can still bridge WebSocket SSH tunnels into Colab without setup.
 fn ensure_koino_ssh_key(data_dir: &Path) -> Result<(PathBuf, PathBuf), String> {

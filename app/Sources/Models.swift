@@ -379,6 +379,10 @@ struct CatalogItem: Codable, Identifiable, Equatable {
     var defaultFile: String
     var localState: String
     var description: String
+    var compatStatus: String?
+    var compatLabelEn: String?
+    var compatLabelFr: String?
+    var ggufSearchHint: String?
 
     enum CodingKeys: String, CodingKey {
         case id, author, source, usage, formats, license, downloads, likes, gated, description
@@ -386,11 +390,46 @@ struct CatalogItem: Codable, Identifiable, Equatable {
         case estimatedBytes = "estimated_bytes"
         case defaultFile = "default_file"
         case localState = "local_state"
+        case compatStatus = "compat_status"
+        case compatLabelEn = "compat_label_en"
+        case compatLabelFr = "compat_label_fr"
+        case ggufSearchHint = "gguf_search_hint"
+    }
+
+    var effectiveCompatStatus: String {
+        compatStatus ?? (source == "Ollama" ? "ollama_ready" : "gguf_ready")
+    }
+
+    func compatLabel(_ lang: String) -> String {
+        if lang == "fr" {
+            return compatLabelFr ?? (source == "Ollama" ? "Prêt Ollama · Mac" : "Prêt GGUF · Colab")
+        }
+        return compatLabelEn ?? (source == "Ollama" ? "Ollama Ready · Mac" : "GGUF Ready · Colab")
+    }
+
+    var formattedPopularity: String {
+        func compact(_ n: Int) -> String {
+            if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000.0) }
+            if n >= 1_000 { return String(format: "%.1fk", Double(n) / 1_000.0) }
+            return "\(n)"
+        }
+        return "↓\(compact(downloads)) ♥\(compact(likes))"
     }
 }
 
 struct CatalogResponse: Codable {
     var items: [CatalogItem]
+    var nextCursor: String?
+    var hasMore: Bool?
+    var totalReturned: Int?
+    var sort: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items, sort
+        case nextCursor = "next_cursor"
+        case hasMore = "has_more"
+        case totalReturned = "total_returned"
+    }
 }
 
 struct HfFileEntry: Codable, Identifiable, Equatable {
@@ -399,6 +438,14 @@ struct HfFileEntry: Codable, Identifiable, Equatable {
     var size: Int64
     var sha256: String?
     var quant: String
+    var runnableOnColab: Bool?
+    var shardCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case filename, size, sha256, quant
+        case runnableOnColab = "runnable_on_colab"
+        case shardCount = "shard_count"
+    }
 }
 
 struct HfRepoInspectResponse: Codable {
@@ -406,5 +453,23 @@ struct HfRepoInspectResponse: Codable {
     var author: String
     var revision: String
     var gated: Bool
+    var hasGguf: Bool?
+    var compatStatus: String?
+    var compatLabelEn: String?
+    var compatLabelFr: String?
+    var ggufSearchHint: String?
     var files: [HfFileEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case id, author, revision, gated, files
+        case hasGguf = "has_gguf"
+        case compatStatus = "compat_status"
+        case compatLabelEn = "compat_label_en"
+        case compatLabelFr = "compat_label_fr"
+        case ggufSearchHint = "gguf_search_hint"
+    }
+
+    func compatLabel(_ lang: String) -> String? {
+        lang == "fr" ? compatLabelFr : compatLabelEn
+    }
 }
