@@ -43,14 +43,31 @@ pub fn run(cmd:&mut Command,secs:u64)->std::io::Result<Output>{
     let child=cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     wait(child,secs,None)
 }
-pub fn wait(mut child:Child,secs:u64,cancel:Option<&AtomicBool>)->std::io::Result<Output>{
+pub fn wait(mut child:Child,secs:u64,cancel:Option<&SharedState>)->std::io::Result<Output>{
     let start=Instant::now();
     let mut out=child.stdout.take().unwrap(); let mut err=child.stderr.take().unwrap();
     let drain=|f:&mut dyn Read|{let mut b=Vec::new();let _=f.take(4194304).read_to_end(&mut b);b};
-    let a=thread::spawn(move||drain(&mut out));let b=thread::spawn(move||drain(&mut err));
+    let (tx,rx)=std::sync::mpsc::channel();
+    let a=thread::spawn(move||{
+        use std::io::BufRead;
+        let mut bytes=Vec::new();
+        for line in std::io::BufReader::new(&mut out).lines().map_while(Result::ok){
+            if line.starts_with("KOINO_"){let _=tx.send(line.clone());}
+            if bytes.len()<4_000_000||line.starts_with("KOINO_REPORT "){bytes.extend(line.bytes());bytes.push(b'\n')}
+        }
+        bytes
+    });let b=thread::spawn(move||drain(&mut err));
     loop{
+        if let Some(s)=cancel{
+            for line in rx.try_iter(){
+                if line.contains("KOINO_STAGE loading"){phase(s,"loading")}
+                if let Some(data)=line.strip_prefix("KOINO_PROGRESS ") && let Ok(v)=serde_json::from_str::<Value>(data){
+                    s.lab.hw.lock().unwrap()["progress"]=v;
+                }
+            }
+        }
         if let Some(status)=child.try_wait()?{return Ok(Output{status,stdout:a.join().unwrap_or_default(),stderr:b.join().unwrap_or_default()})}
-        if start.elapsed().as_secs()>=secs||cancel.is_some_and(|c|c.load(SeqCst)){let _=child.kill();let _=child.wait();return Err(std::io::Error::other("Colab timed out or cancelled"))}
+        if start.elapsed().as_secs()>=secs||cancel.is_some_and(|c|c.lab.cancel.load(SeqCst)){let _=child.kill();let _=child.wait();return Err(std::io::Error::other("Colab timed out or cancelled"))}
         thread::sleep(Duration::from_millis(100))
     }
 }

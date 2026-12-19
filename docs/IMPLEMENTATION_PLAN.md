@@ -29,3 +29,7 @@ Les métadonnées sont lues dans chaque partie avec contrôle des bornes. Le rap
 ### 03 · gate Engram, thinking and experimental speculation on actual capabilities
 
 Les indicateurs réels du serveur b13304 et les noms de tenseurs conditionnent les options. Les variantes T4 UD-Q3_K_XL 8192, L4 UD-IQ4_XS 16384, A100 UD-Q4_K_XL 32768 sont des hypothèses à mesurer avec un slot et sans voix. Test des options incompatibles et du retrait de la spéculation.
+
+### 04 · resume and verify versioned multipart weights on VM storage
+
+Le disque de la VM sert à l’exécution. Le cache Drive est facultatif. Les temps proviennent des transferts observés. Validation de la reprise HTTP 206 et de l’annulation par simulation.

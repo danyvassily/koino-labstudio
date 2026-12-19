@@ -958,7 +958,10 @@ fn start_runtime_with_target(
 
     let tuning=stage.join("autotune.py");
     if fs::write(&tuning,include_str!("bootstrap/autotune.py")).is_err(){rollback_colab_session_on_failure(&colab,&session_name,&state,"upload","Cannot stage AutoTune",created_by_koino);return}
+    let cache=stage.join("smart_cache.py");
+    if fs::write(&cache,include_str!("bootstrap/smart_cache.py")).is_err(){rollback_colab_session_on_failure(&colab,&session_name,&state,"upload","Cannot stage cache",created_by_koino);return}
     let uploads = [
+        (cache.as_path(),"/content/smart_cache.py"),
         (tuning.as_path(),"/content/autotune.py"),
         (key_file.as_path(), "/content/koino-session.key"),
         (server_py.as_path(), "/content/koino_colab_server.py"),
@@ -979,15 +982,14 @@ fn start_runtime_with_target(
     update_step(&state, &boot_task_id, "model", "active", "Installing CUDA & GGUF");
     if cfg.use_drive_cache {
         state.push_log("Mounting Google Drive cache at /content/drive for persistent model storage...");
-        let _ = colab_command(&colab, &state.data_dir)
-            .args(["drivemount", "-s", &session_name, "/content/drive"])
-            .output();
+        let out=crate::lab::run(colab_command(&colab,&state.data_dir).args(["drivemount","-s",&session_name,"/content/drive"]),90);
+        if !matches!(out,Ok(o) if o.status.success()){state.push_log("Drive unavailable. Using ephemeral SSD.")}
     }
     state.push_log("Deploying llama-server + Python environment inside Colab VM...");
 
     let hf_tok = read_local_secret(&state.data_dir, "hf_token").unwrap_or_default();
     let base_dir_override = if cfg.use_drive_cache {
-        "  'KOINO_BASE_DIR': '/content/drive/MyDrive/KOINO-labstudio',\n"
+        "  'KOINO_DRIVE_CACHE': '1',\n"
     } else {
         ""
     };
@@ -1035,7 +1037,7 @@ fn start_runtime_with_target(
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(launch_script.as_bytes());
     }
-    let exec_out = match crate::lab::wait(child,1800,Some(&state.lab.cancel)) {
+    let exec_out = match crate::lab::wait(child,1800,Some(&state)) {
         Ok(o) => o,
         Err(e) => {
             rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &e.to_string(), created_by_koino);

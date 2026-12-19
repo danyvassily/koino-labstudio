@@ -42,3 +42,17 @@ class Features(unittest.TestCase):
         with self.assertRaises(ValueError): a.features(m,flags,dict(thinking='HIGH'))
         self.assertNotIn('--spec-type',a.features(m,flags,dict(speculative=True),'slower')[0])
         self.assertNotIn('-ot',a.features(m,'--lazy-mode',{})[0])
+
+class Cache(unittest.TestCase):
+    def test_resume_and_verify(self):
+        import smart_cache as c, io, hashlib
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'q.gguf';p.with_suffix('.gguf.partial').write_bytes(b'123')
+            part=io.BytesIO(b'456');part.status=206;part.headers={'Content-Range':'bytes 3-5/6'}
+            with patch.object(c.urllib.request,'urlopen',return_value=part) as get:
+                c.fetch('https://example.org/a',p,6,hashlib.sha256(b'123456').hexdigest(),c.urllib.request.Request,lambda *x:None,lambda:False)
+                self.assertEqual(get.call_args.args[0].get_header('Range'),'bytes=3-')
+                self.assertEqual(p.read_bytes(),b'123456')
+            with self.assertRaises(InterruptedError):
+                c.fetch('https://example.org/a',p,7,None,c.urllib.request.Request,lambda *x:None,lambda:True)

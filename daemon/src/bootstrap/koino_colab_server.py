@@ -174,7 +174,7 @@ def resolve_hf_downloads(repo: str, filename: str):
                 shards.append((int(sm.group(2)), s))
         shards.sort(key=lambda item: item[0])
         expected_total = int(total_s)
-        if len(shards) != expected_total:
+        if [i for i,_ in shards] != list(range(1,expected_total+1)):
             raise RuntimeError(
                 f"Incomplete multi-part GGUF '{shard_m.group(1)}': found {len(shards)}/{expected_total} parts"
             )
@@ -236,38 +236,15 @@ def start_servers():
     MODELS_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     total_vram, _, has_gpu = probe_gpu()
     downloads = resolve_hf_downloads(MODEL_REPO, MODEL_FILE)
-    _, resolved_name, _, _ = downloads[0]
-    safe_sub = MODEL_REPO.replace("/", "__") if "/" in MODEL_REPO else "direct"
-    target_dir = MODELS_DIR / safe_sub
-    total_size = sum(int(item[2] or 0) for item in downloads)
-    missing_size = sum(
-        int(item[2] or 0)
-        for item in downloads
-        if not (target_dir / Path(item[1]).name).exists()
-    )
-    if missing_size and shutil.disk_usage(BASE_DIR).free < missing_size + 4 * 10**9:
-        raise RuntimeError("Insufficient Colab VM disk space for model weights")
-
-    print(
-        f"KOINO_MODEL_TARGET: {MODEL_REPO} / {resolved_name} ({len(downloads)} file(s), {round(total_size / 1e9, 2)} GB)",
-        flush=True,
-    )
-
-    def _download_all_shards():
-        first_dest = None
-        for url, rname, _, sha in downloads:
-            dest = target_dir / Path(rname).name
-            out_path = download_verified(url, dest, sha)
-            if first_dest is None:
-                first_dest = out_path
-        return first_dest
-
+    import smart_cache
+    print("KOINO_STAGE downloading",flush=True)
     with ThreadPoolExecutor(3 if ENABLE_TTS else 2) as pool:
         fut_bin = pool.submit(ensure_llama_server, has_gpu)
-        fut_model = pool.submit(_download_all_shards)
+        fut_model = pool.submit(smart_cache.stage, MODELS_DIR, MODEL_REPO, downloads, policy, _request_with_optional_hf_auth)
         fut_tts = pool.submit(prepare_tts) if ENABLE_TTS else None
         exe, env = fut_bin.result()
-        model_path = fut_model.result()
+        target_dir, cache_report = fut_model.result()
+        model_path=target_dir/Path(downloads[0][1]).name
         if fut_tts is not None:
             fut_tts.result()
 
@@ -277,6 +254,7 @@ def start_servers():
     if SESSION_KEY_FILE.exists():
         SESSION_KEY_FILE.chmod(0o600)
 
+    print("KOINO_STAGE loading",flush=True)
     hw=autotune.hardware(BASE_DIR)
     meta=autotune.inspect([target_dir/Path(item[1]).name for item in downloads])
     flags=sp.check_output([str(exe),"--help"],env=env,text=True,timeout=60)
@@ -348,7 +326,7 @@ def start_servers():
 
 
     after=autotune.hardware(BASE_DIR)
-    report=dict(before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
+    report=dict(cache=cache_report,before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
     print("KOINO_REPORT "+json.dumps(report,separators=(',',':')),flush=True)
 
 
