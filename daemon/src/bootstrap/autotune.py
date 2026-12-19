@@ -179,6 +179,7 @@ def features(meta, flags, policy, verdict=None):
         if meta.get('mtp') and 'draft-mtp' in flags:spec='draft-mtp'
         elif 'ngram-simple' in flags:spec='ngram-simple'
         if spec!='none':args+=['--spec-type',spec]
+    if '--cache-reuse' in flags and meta.get('kind')=='dense': args+=['--cache-reuse','256']
     if '--cache-ram' in flags:args+=['--cache-ram','512']
     return args,dict(engram=capable and mode!='off',supported_thinking=choices,
                      thinking=thinking,speculative=spec,draft_model_supported='--spec-draft-model' in flags)

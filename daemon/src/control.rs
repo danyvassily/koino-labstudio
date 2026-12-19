@@ -31,6 +31,12 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
 
     match (method.as_str(), path) {
         ("GET", "/health") => write_json(&mut stream, 200, "OK", "{\"ok\":true}"),
+        ("POST","/context/preview")=>{
+            let value=serde_json::from_str(&body).unwrap_or_default();
+            if state.lab.policy.lock().unwrap().compression && let Ok(v)=crate::context::preview(&value){
+                write_json(&mut stream,200,"OK",&v.to_string())
+            }else{write_json(&mut stream,409,"Conflict",r#"{"error":"Preview disabled, invalid or already managed"}"#)}
+        },
         ("GET","/lab") => write_json(&mut stream,200,"OK",&crate::lab::snapshot(&state).to_string()),
         ("GET", "/status") => {
             connectors::refresh_connectors(&state);

@@ -37,3 +37,7 @@ Le disque de la VM sert à l’exécution. Le cache Drive est facultatif. Les te
 ### 05 · measure queue latency and first visible SSE output using native token counts
 
 Décodage des trames chunked fragmentées et flux Unicode. Chaque appel garde ses mesures en mémoire sans stocker son texte. La connexion locale à SSH ne représente pas le temps réseau complet. Aucun rejeu après écriture.
+
+### 06 · track cached context and add a reversible reference preview
+
+Utilisation et taux de réemploi issus des compteurs natifs. L’aperçu facultatif ne modifie aucun historique et ne touche qu’aux références dupliquées explicitement signalées. Les requêtes Hermès ne sont pas recompressées.

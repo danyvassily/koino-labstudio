@@ -1,6 +1,7 @@
 mod colab_runtime;
 mod config;
 mod lab;
+mod context;
 mod connectors;
 mod control;
 mod json_util;

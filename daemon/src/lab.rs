@@ -137,7 +137,9 @@ pub fn snapshot(s:&SharedState)->Value{
     let policy=s.lab.policy.lock().unwrap().clone();
     let lease=s.lab.lease.lock().unwrap().clone();
     let recent=s.lab.history.lock().unwrap().clone();
-    json!({"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
+    let ctx=s.config.read().unwrap().context_length;
+    let summary=crate::context::summary(recent.iter().find(|r|r["channel"]=="text"),ctx as u64);
+    json!({"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
 }
 
 pub struct Permit(Arc<SharedState>);
