@@ -100,5 +100,31 @@ class TestColabBootstrap(unittest.TestCase):
         self.assertEqual(sum(d[2] for d in downloads), 5300)
 
 
+class TestPrivateFileKeyring(unittest.TestCase):
+    def test_roundtrip_is_0600_and_never_uses_macos_keychain(self):
+        import os
+        import stat
+        import tempfile
+
+        spec = importlib.util.spec_from_file_location("koino_keyring", HERE / "koino_keyring.py")
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        src = (HERE / "koino_keyring.py").read_text(encoding="utf-8")
+        self.assertNotIn("macOS.Keyring", src)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "secrets" / "colab_oauth.json"
+            with mock.patch.dict(os.environ, {"KOINO_KEYRING_FILE": str(path)}):
+                kr = mod.PrivateFileKeyring()
+                self.assertEqual(kr.priority, 10)
+                self.assertIsNone(kr.get_password("google-colab-cli", "oauth_token"))
+                kr.set_password("google-colab-cli", "oauth_token", "tok-test")
+                self.assertEqual(kr.get_password("google-colab-cli", "oauth_token"), "tok-test")
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                kr.delete_password("google-colab-cli", "oauth_token")
+                self.assertIsNone(kr.get_password("google-colab-cli", "oauth_token"))
+                self.assertEqual(json.loads(path.read_text()), {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

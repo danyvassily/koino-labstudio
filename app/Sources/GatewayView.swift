@@ -18,6 +18,12 @@ struct GatewayView: View {
                 if let err = st?.lastError, !err.isEmpty {
                     lastErrorBanner(err)
                 }
+                if st?.config.executionMode != "mac_local" {
+                    DetectedSessionsCard(
+                        controller: controller,
+                        showWhenEmpty: (st?.lastError ?? "").localizedCaseInsensitiveContains("allocation")
+                    )
+                }
                 if let bootTask = st?.tasks.first(where: { $0.kind == "runtime_boot" && $0.status == "running" }) {
                     bootProgressCard(bootTask)
                 }

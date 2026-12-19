@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAEMON_VERSION: &str = "1.4.2";
+pub const DAEMON_VERSION: &str = "1.5.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {
@@ -187,6 +187,16 @@ pub struct TaskStep {
     pub timestamp: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct DetectedColabSession {
+    pub name: String,
+    pub endpoint: String,
+    pub gpu: String,
+    pub shape: String,
+    pub variant: String,
+    pub tracked: bool,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct TaskRecord {
@@ -225,6 +235,7 @@ pub struct InnerState {
     pub prerequisites: PrerequisiteStatus,
     pub connectors: Vec<ConnectorInfo>,
     pub local_models: Vec<LocalModelRecord>,
+    pub detected_sessions: Vec<DetectedColabSession>,
     pub tasks: Vec<TaskRecord>,
     pub telemetry: InferenceTelemetry,
     pub logs: VecDeque<LogEntry>,
@@ -276,6 +287,7 @@ impl SharedState {
                 prerequisites: PrerequisiteStatus::default(),
                 connectors: Vec::new(),
                 local_models: Vec::new(),
+                detected_sessions: Vec::new(),
                 tasks: Vec::new(),
                 telemetry,
                 logs: VecDeque::with_capacity(200),
@@ -589,6 +601,18 @@ impl SharedState {
             escape_json(&self.data_dir.join("Models").display().to_string()),
         );
 
+        let detected_sessions_json = array_json(&g.detected_sessions, |s| {
+            format!(
+                "{{\"name\":\"{}\",\"endpoint\":\"{}\",\"gpu\":\"{}\",\"shape\":\"{}\",\"variant\":\"{}\",\"tracked\":{}}}",
+                escape_json(&s.name),
+                escape_json(&s.endpoint),
+                escape_json(&s.gpu),
+                escape_json(&s.shape),
+                escape_json(&s.variant),
+                s.tracked,
+            )
+        });
+
         format!(
             concat!(
                 "{{",
@@ -598,7 +622,7 @@ impl SharedState {
                 "\"last_error\":{},\"last_message\":{},\"launchd_autostart\":{},",
                 "\"gateway_url\":\"http://127.0.0.1:{}/v1\",\"tts_url\":\"http://127.0.0.1:{}/v1\",\"gateway_key_preview\":\"{}\",",
                 "\"config\":{},\"vram_fit\":{},\"gpus\":{},\"presets\":{},",
-                "\"prerequisites\":{},\"connectors\":{},\"model_location\":{},\"telemetry\":{},\"tasks\":{},\"logs\":{}",
+                "\"prerequisites\":{},\"connectors\":{},\"model_location\":{},\"telemetry\":{},\"detected_sessions\":{},\"tasks\":{},\"logs\":{}",
                 "}}"
             ),
             escape_json(DAEMON_VERSION),
@@ -630,6 +654,7 @@ impl SharedState {
             connectors_json,
             location_json,
             telemetry_json,
+            detected_sessions_json,
             tasks_json,
             logs_json,
         )

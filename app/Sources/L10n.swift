@@ -135,12 +135,21 @@ enum L10n {
         case "sys.wake": return isFr ? "Réveil automatique sur requête API" : "Auto-Wake GPU on API Request"
         case "sys.perm.title": return isFr ? "Autorisations macOS (Configuration unique)" : "macOS Authorizations (One-Time Setup)"
         case "sys.perm.body": return isFr
-            ? "KOINO stocke vos jetons dans un coffre local 0600 (sans popup Trousseau répétitif) et gère sa propre clé SSH Ed25519. Lors de la 1re connexion Google Colab, cliquez sur « Toujours autoriser » une seule fois. Pour garder une signature fixe après recompilation, lancez ./scripts/setup_local_cert.sh."
-            : "KOINO stores secrets in a private 0600 vault (no repeated Keychain prompts) and uses a dedicated Ed25519 SSH key. Click 'Always Allow' ONCE on your first Google Colab OAuth prompt. Run ./scripts/setup_local_cert.sh to keep a stable local signing identity across rebuilds."
+            ? "KOINO stocke votre connexion Google Colab ET vos jetons HF dans son propre coffre local 0600 (~/…/secrets) au lieu du Trousseau macOS : plus aucune fenêtre « python3.13 veut utiliser google-colab-cli ». Reconnectez-vous une fois avec Google Auth après la mise à jour. Pour garder une signature fixe après recompilation, lancez ./scripts/setup_local_cert.sh."
+            : "KOINO stores your Google Colab sign-in AND HF tokens in its own private 0600 vault instead of macOS Keychain: no more 'python3.13 wants to use google-colab-cli' prompts. Sign in with Google Auth once after updating. Run ./scripts/setup_local_cert.sh to keep a stable local signing identity across rebuilds."
         case "auth.macos.title": return isFr ? "Autorisations macOS uniques — fini les mots de passe à répétition" : "One-Time macOS Permissions — Zero Repeated Prompts"
         case "auth.macos.body": return isFr
-            ? "Si macOS demande l’accès Trousseau lors de la connexion Google, cliquez une seule fois sur « Toujours autoriser ». Les jetons HF et clés SSH de KOINO restent dans son coffre privé local (0600)."
-            : "If macOS prompts for Keychain access on first Google sign-in, click 'Always Allow' once. KOINO stores SSH keys & HF tokens in its private 0600 folder without nagging for passwords."
+            ? "Zéro Trousseau : la connexion Google Colab est enregistrée dans le coffre privé 0600 de KOINO, jamais dans le Trousseau macOS. Aucun mot de passe ne sera redemandé."
+            : "Zero Keychain: your Google Colab sign-in is saved in KOINO's private 0600 vault, never in macOS Keychain. No password prompts."
+        case "colab.detected.title": return isFr ? "Notebooks Colab déjà actifs sur votre compte" : "Colab notebooks already running on your account"
+        case "colab.detected.body": return isFr
+            ? "KOINO a trouvé ces sessions existantes. Réutilisez-en une en 1 clic au lieu d’en créer une nouvelle (évite l’erreur « Allocation refused »), ou libérez-la pour arrêter la consommation."
+            : "KOINO found these existing sessions. Reuse one in 1 click instead of allocating a new one (avoids 'Allocation refused'), or release it to stop billing."
+        case "colab.detected.none": return isFr ? "Aucun notebook actif détecté — KOINO en créera un au démarrage." : "No active notebook detected — KOINO will create one on start."
+        case "colab.detected.attach": return isFr ? "Utiliser ce notebook" : "Use this notebook"
+        case "colab.detected.release": return isFr ? "Libérer" : "Release"
+        case "colab.detected.check": return isFr ? "Vérifier mes sessions" : "Check my sessions"
+        case "colab.detected.orphan": return isFr ? "Ouvert dans le navigateur" : "Opened in browser"
         case "hw.drivecache": return isFr ? "Mettre en cache les modèles sur mon Google Drive (/content/drive)" : "Cache GGUF models on Google Drive (/content/drive)"
         case "conn.ai.title": return isFr ? "Demander à une IA de connecter KOINO automatiquement" : "Ask an AI Assistant to Connect KOINO Automatically"
         case "conn.ai.body": return isFr

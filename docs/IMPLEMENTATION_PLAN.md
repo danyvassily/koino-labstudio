@@ -1,0 +1,19 @@
+# Plan de livraison
+
+Tous les changements sont isolés sur feature/koino-performance-engine. La branche principale ne sera pas fusionnée automatiquement.
+
+1. Protéger l'API, suivre la propriété et la disponibilité réelle, borner attente et consommation.
+2. Sonder la carte et les GGUF puis établir les profils de mémoire.
+3. Détecter les capacités Qwen, Engram, raisonnement et spéculation.
+4. Mettre les fichiers vérifiés sur le disque de la VM et séparer le cache Drive.
+5. Mesurer les flux texte et voix sans rejouer les appels.
+6. Mesurer le contexte utile et respecter les décisions de compression d'Hermès.
+7. Créer un banc répétable et des exports sans prompts privés.
+8. Réguler les clients et les slots.
+9. Suivre les unités et les seuils.
+10. Déclarer les capacités des moteurs et leurs limites.
+11. Classer les modèles déjà accessibles sous contraintes explicites.
+12. Afficher les données dans SwiftUI et Swift Charts.
+13. Exposer les commandes et les outils MCP, vérifier l'ensemble, signer le paquet et produire l'image disque.
+
+Les tests hors ligne précèdent les essais matériels. Ne jamais fermer une session sans justificatif local ni présenter un refus de connexion comme une libération. Les essais supplémentaires sont plafonnés par l'autorisation de l'opérateur, indépendante des exemples de ce dépôt.

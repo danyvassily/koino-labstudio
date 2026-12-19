@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-1.4.2-8b7cff" alt="Version 1.4.2" />
+  <img src="https://img.shields.io/badge/Version-1.5.0-8b7cff" alt="Version 1.5.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
@@ -92,8 +92,9 @@ open "/Applications/KOINO labstudio.app"
 ```
 
 ### Why macOS Prompts for Permissions — and How KOINO Makes Them One-Time Only
-Starting in `v1.2.0`, KOINO prevents repeated macOS Keychain & password dialogs:
-1. **Google Colab OAuth (`google-colab-cli`)**: On your very first Sign-In, macOS Keychain may ask permission for Python/`colab` to access the `google-colab-cli` item. Click **"Always Allow"** (*Toujours autoriser*) **once**. KOINO no longer polls `colab usage` when idle, so background checks never spam Keychain dialogs.
+Starting in `v1.5.0`, KOINO never touches macOS Keychain for Google Colab:
+1. **Google Colab OAuth (`google-colab-cli`) — Zero Keychain**: KOINO runs every `colab` command with its own Python keyring backend (`koino_keyring.PrivateFileKeyring`), so the OAuth token is stored in `secrets/colab_oauth.json` (`0600`) instead of Keychain. The "python3.13 wants to use google-colab-cli" password dialog no longer appears. After updating, click **Sign in with Google Auth** once so the token is written to the private vault.
+3. **Reuse existing Colab notebooks**: on Google sign-in and before every GPU start, KOINO lists sessions already active on your account (`colab sessions`, including notebooks opened in the browser). It reuses a matching one automatically — or lets you **Use this notebook** / **Release** it in one click — so you no longer hit `Allocation refused` after a reinstall. KOINO never stops a notebook it did not create when a boot fails.
 2. **Private `0600` Secret Vault (Zero Keychain Nag)**: Optional Hugging Face tokens (`hf_...`) and local gateway keys (`gateway.key`) are stored inside `~/Library/Application Support/KOINO labstudio/secrets/` with strict `0700`/`0600` permissions — avoiding repeated macOS password prompts across app updates.
 3. **Dedicated SSH Identity (`koino_ed25519`)**: Auto-generated once inside KOINO's data folder with `IdentitiesOnly=yes` and no passphrase prompt.
 4. **Optional Stable Local Certificate for Developers**: If you rebuild KOINO from source frequently, run once:
@@ -141,7 +142,7 @@ Instead of editing config files yourself, open **Hermes Agent**, **Claude Code**
 ### Built-in KOINO Control MCP (`koino --mcp`) & CLI (`koino`)
 In addition to Google's `colab-mcp`, `koino-labstudio-daemon` embeds a zero-dependency **JSON-RPC 2.0 MCP stdio server** and **CLI** so AI agents (**Claude Code, Antigravity, Codex, Cursor, Hermes**) can configure KOINO safely on your behalf:
 - **1-Click Install**: Open **Connectors → KOINO Control MCP & CLI → Auto-Configure** (or run `koino-labstudio-daemon install-cli`) to link `~/.local/bin/koino` and register `koino-labstudio` in Claude Code.
-- **10 MCP Tools (`koino --mcp`)**: `koino_status`, `koino_search_models`, `koino_inspect_repo`, `koino_check_vram`, `koino_configure`, `koino_apply_connector`, `koino_start_runtime` *(requires explicit `confirmed: true` for billable GPUs)*, `koino_stop_runtime`, `koino_test_inference`, `koino_open_notebook`.
+- **12 MCP Tools (`koino --mcp`)**: `koino_status`, `koino_search_models`, `koino_inspect_repo`, `koino_check_vram`, `koino_configure`, `koino_apply_connector`, `koino_start_runtime` *(requires explicit `confirmed: true` for billable GPUs)*, `koino_stop_runtime`, `koino_test_inference`, `koino_open_notebook`, `koino_attach_session`, `koino_release_session`. CLI: `koino sessions`, `koino attach [session]`, `koino release <session|all>`.
 - **CLI Subcommands**: `koino status [--json]`, `koino search <query>`, `koino inspect <owner/repo>`, `koino vram [--gpu T4]`, `koino configure --gpu T4 --ctx 32768`, `koino connect <hermes|claude_code|koino_mcp>`, `koino start --confirm`, `koino stop`, `koino test`, `koino notebook`.
 - **Safety First**: MCP and CLI never return raw `gateway.key` or `hf_token` secrets.
 
@@ -174,7 +175,7 @@ Run the full 5-stage local test suite (Rust daemon unit/integration tests, Pytho
 
 ```bash
 ./scripts/run_tests.sh     # Rust + Python + Swift 6 + MCP/CLI E2E smoke + hygiene scan
-./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.4.2-arm64.dmg
+./scripts/package_dmg.sh   # Build dist/KOINO-labstudio-v1.5.0-arm64.dmg
 ```
 
 ### Ideas to Improve KOINO labstudio Next (`v1.4+`)

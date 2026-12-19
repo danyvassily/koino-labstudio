@@ -69,7 +69,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "1.4.2",
+          "version": "1.5.0",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -165,11 +165,16 @@ struct AppUnitTests {
             "recent_requests": []
           },
           "tasks": [],
+          "detected_sessions": [{"name": "?", "endpoint": "gpu-t4-s-abc", "gpu": "T4", "shape": "HIGHMEM", "variant": "GPU", "tracked": false}],
           "logs": []
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "1.4.2",
+        guard decoded.version == "1.5.0",
+              decoded.detectedSessions?.first?.endpoint == "gpu-t4-s-abc",
+              decoded.detectedSessions?.first?.tracked == false,
+              L10n.t("colab.detected.attach", "fr") == "Utiliser ce notebook",
+              !L10n.t("auth.macos.body", "en").contains("Always Allow"),
               decoded.config.useDriveCache,
               decoded.prerequisites.sshKeyReady,
               decoded.prerequisites.secretVaultReady,

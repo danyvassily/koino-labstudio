@@ -313,6 +313,16 @@ struct LogEntry: Codable, Identifiable, Equatable {
     var message: String
 }
 
+struct DetectedColabSessionInfo: Codable, Identifiable, Equatable {
+    var id: String { endpoint }
+    var name: String
+    var endpoint: String
+    var gpu: String
+    var shape: String
+    var variant: String
+    var tracked: Bool
+}
+
 struct StudioStatus: Codable {
     var version: String
     var pid: Int
@@ -342,9 +352,11 @@ struct StudioStatus: Codable {
     var telemetry: InferenceTelemetry
     var tasks: [TaskRecordInfo]
     var logs: [LogEntry]
+    var detectedSessions: [DetectedColabSessionInfo]?
 
     enum CodingKeys: String, CodingKey {
         case version, pid, state, balance, config, gpus, presets, prerequisites, connectors, telemetry, tasks, logs
+        case detectedSessions = "detected_sessions"
         case llmOnline = "llm_online"
         case ttsOnline = "tts_online"
         case activeSessions = "active_sessions"

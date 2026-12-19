@@ -237,6 +237,10 @@ struct OnboardingWizardView: View {
                 .buttonStyle(StudioPrimaryButtonStyle())
             }
 
+            if p?.googleAuthenticated == true {
+                DetectedSessionsCard(controller: controller)
+            }
+
             if let installTask = controller.status?.tasks.first(where: { $0.kind == "onboarding_install" }) {
                 HStack(spacing: 10) {
                     if installTask.status == "running" {

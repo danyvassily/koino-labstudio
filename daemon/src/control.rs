@@ -199,6 +199,65 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             thread::spawn(move || colab_runtime::stop_runtime(st));
             write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
         }
+        ("GET", "/runtime/sessions") | ("POST", "/runtime/sessions/refresh") => {
+            let _ = colab_runtime::refresh_detected_sessions(&state);
+            write_json(&mut stream, 200, "OK", &state.to_status_json());
+        }
+        ("POST", "/runtime/attach") => {
+            let target = parse_json(&body)
+                .ok()
+                .and_then(|v| v.get("target").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if state.no_colab.load(std::sync::atomic::Ordering::Relaxed) {
+                write_json(
+                    &mut stream,
+                    409,
+                    "Conflict",
+                    "{\"ok\":false,\"error\":\"Offline test mode (--no-colab): cannot attach a Colab notebook\"}",
+                );
+            } else {
+                match colab_runtime::attach_existing_colab_session(&state, &target) {
+                    Ok(json) => write_json(&mut stream, 202, "Accepted", &json),
+                    Err(e) => write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+                    ),
+                }
+            }
+        }
+        ("POST", "/runtime/stop-session") => {
+            let target = parse_json(&body)
+                .ok()
+                .and_then(|v| v.get("target").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            if target.trim().is_empty() {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "{\"ok\":false,\"error\":\"target (session name, endpoint, or 'all') is required\"}",
+                );
+            } else if state.no_colab.load(std::sync::atomic::Ordering::Relaxed) {
+                write_json(
+                    &mut stream,
+                    409,
+                    "Conflict",
+                    "{\"ok\":false,\"error\":\"Offline test mode (--no-colab): no Colab session to release\"}",
+                );
+            } else {
+                match colab_runtime::stop_colab_session(&state, &target) {
+                    Ok(json) => write_json(&mut stream, 200, "OK", &json),
+                    Err(e) => write_json(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e)),
+                    ),
+                }
+            }
+        }
         ("POST", "/runtime/open-notebook") => match colab_runtime::open_colab_notebook(&state) {
             Ok(url) => write_json(
                 &mut stream,

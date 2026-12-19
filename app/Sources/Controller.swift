@@ -227,6 +227,24 @@ final class StudioController {
         _ = await postJSON("/runtime/stop")
     }
 
+    func refreshColabSessions() async {
+        _ = await postJSON("/runtime/sessions/refresh")
+    }
+
+    func attachColabSession(_ target: String) async {
+        if await postJSON("/runtime/attach", payload: ["target": target]) {
+            toastMessage = lang == "fr"
+                ? "Connexion au notebook Colab existant en cours…"
+                : "Attaching to existing Colab notebook…"
+        }
+    }
+
+    func releaseColabSession(_ target: String) async {
+        if await postJSON("/runtime/stop-session", payload: ["target": target]) {
+            toastMessage = lang == "fr" ? "Session Colab libérée." : "Colab session released."
+        }
+    }
+
     func runTestInference() async {
         isTestingModel = true
         defer { isTestingModel = false }

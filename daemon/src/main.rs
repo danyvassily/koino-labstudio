@@ -517,6 +517,42 @@ mod tests {
     }
 
     #[test]
+    fn parse_colab_sessions_output_handles_tracked_and_orphaned() {
+        let txt = "[koino-abc123] gpu-t4-s-xyz | Hardware: T4 | Shape: HIGHMEM | Variant: GPU\n[?] gpu-l4-s-orphan | Hardware: L4 | Shape: STANDARD | Variant: GPU\n[colab] No noise\nrandom line\n";
+        let s = colab_runtime::parse_colab_sessions_output(txt);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].name, "koino-abc123");
+        assert_eq!(s[0].endpoint, "gpu-t4-s-xyz");
+        assert_eq!(s[0].gpu, "T4");
+        assert_eq!(s[0].shape, "HIGHMEM");
+        assert!(s[0].tracked);
+        assert_eq!(s[1].name, "?");
+        assert_eq!(s[1].gpu, "L4");
+        assert!(!s[1].tracked);
+        assert!(colab_runtime::parse_colab_sessions_output("[colab] No active sessions found on server.").is_empty());
+    }
+
+    #[test]
+    fn private_colab_keyring_env_avoids_macos_keychain() {
+        let (st, dir) = isolated_state("keyring");
+        let (pp, kf) = colab_runtime::ensure_colab_keyring_env(&st.data_dir);
+        let module = st.data_dir.join("py-keyring/koino_keyring.py");
+        assert!(module.exists());
+        assert!(pp.starts_with(&st.data_dir.join("py-keyring").display().to_string()));
+        assert!(kf.ends_with("secrets/colab_oauth.json"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(st.data_dir.join("secrets")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        std::fs::write(&kf, "{\"google-colab-cli\":{\"oauth_token\":\"redacted-test\"}}").unwrap();
+        assert!(colab_runtime::has_colab_oauth_token(&st.data_dir));
+        let src = include_str!("colab_runtime.rs");
+        assert!(!src.contains(&["/usr/bin/", "security"].concat()), "must never call macOS Keychain");
+        let status = st.to_status_json();
+        assert!(status.contains("\"detected_sessions\":[]"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn mcp_stdio_protocol_tools_and_safety_gate() {
         let (st, dir) = isolated_state("mcp");
         let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
@@ -539,9 +575,24 @@ mod tests {
             "koino_stop_runtime",
             "koino_test_inference",
             "koino_open_notebook",
+            "koino_attach_session",
+            "koino_release_session",
         ] {
             assert!(tools_resp.contains(tool), "missing MCP tool {tool}");
         }
+
+        let release_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"koino_release_session","arguments":{}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(release_resp.contains("\"isError\":true"));
+        let attach_resp = mcp_cli::handle_mcp_line(
+            r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"koino_attach_session","arguments":{"target":"x"}}}"#,
+            ctrl_port,
+        )
+        .unwrap();
+        assert!(attach_resp.contains("\"isError\":true"), "offline attach must be refused");
 
         let st_resp = mcp_cli::handle_mcp_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"koino_status","arguments":{}}}"#,

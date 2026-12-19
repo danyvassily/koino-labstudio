@@ -57,6 +57,9 @@ pub fn try_run_cli(args: &[String]) -> Option<i32> {
             | "stop"
             | "test"
             | "notebook"
+            | "sessions"
+            | "attach"
+            | "release"
             | "install-cli"
             | "version"
             | "--version"
@@ -195,7 +198,9 @@ fn mcp_tools_list_json() -> String {
         "{\"name\":\"koino_start_runtime\",\"description\":\"Start the configured runtime. IMPORTANT: always obtain explicit user confirmation before setting confirmed=true on a billable Colab GPU.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"confirmed\":{\"type\":\"boolean\"}}}},",
         "{\"name\":\"koino_stop_runtime\",\"description\":\"Stop the active Colab GPU runtime and reset consumption to 0.00 u/h.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"koino_test_inference\",\"description\":\"Send a quick test chat completion through the local KOINO gateway and return latency + preview reply.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
-        "{\"name\":\"koino_open_notebook\",\"description\":\"Open the active Google Colab notebook URL (or Colab home) in the Mac browser for troubleshooting.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}",
+        "{\"name\":\"koino_open_notebook\",\"description\":\"Open the active Google Colab notebook URL (or Colab home) in the Mac browser for troubleshooting.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
+        "{\"name\":\"koino_attach_session\",\"description\":\"Attach the KOINO gateway to an EXISTING Google Colab notebook/runtime already running on the user's account (avoids duplicate allocations). target = session name or endpoint from koino_status.detected_sessions; empty picks the best match.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}}}},",
+        "{\"name\":\"koino_release_session\",\"description\":\"Release (stop) a specific Google Colab session by name/endpoint, or 'all'. IMPORTANT: confirm with the user first because it terminates the notebook runtime.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "]}"
     )
     .to_string()
@@ -295,6 +300,19 @@ fn execute_mcp_tool(name: &str, args: Option<&JsonValue>, port: u16) -> (bool, S
         "koino_stop_runtime" => ok_to_is_err(call_daemon_api(port, "POST", "/runtime/stop", Some("{}"), 8_000)),
         "koino_test_inference" => ok_to_is_err(call_daemon_api(port, "POST", "/runtime/test-inference", Some("{}"), 30_000)),
         "koino_open_notebook" => ok_to_is_err(call_daemon_api(port, "POST", "/runtime/open-notebook", Some("{}"), 8_000)),
+        "koino_attach_session" => {
+            let target = args.and_then(|a| a.get("target")).and_then(|v| v.as_str()).unwrap_or("").trim();
+            let payload = format!("{{\"target\":\"{}\"}}", escape_json(target));
+            ok_to_is_err(call_daemon_api(port, "POST", "/runtime/attach", Some(&payload), 60_000))
+        }
+        "koino_release_session" => {
+            let target = args.and_then(|a| a.get("target")).and_then(|v| v.as_str()).unwrap_or("").trim();
+            if target.is_empty() {
+                return (true, "{\"ok\":false,\"error\":\"target parameter is required\"}".to_string());
+            }
+            let payload = format!("{{\"target\":\"{}\"}}", escape_json(target));
+            ok_to_is_err(call_daemon_api(port, "POST", "/runtime/stop-session", Some(&payload), 60_000))
+        }
         _ => (true, format!("{{\"ok\":false,\"error\":\"Unknown MCP tool: {}\"}}", escape_json(name))),
     }
 }
@@ -353,6 +371,24 @@ pub fn run_cli_command(args: &[String]) -> (i32, String, String) {
         "status" => {
             let (ok, resp) = call_daemon_api(port, "GET", "/status", None, 8_000);
             format_cli_result(ok, &resp, json_mode, summarize_status)
+        }
+        "sessions" => {
+            let (ok, resp) = call_daemon_api(port, "GET", "/runtime/sessions", None, 30_000);
+            format_cli_result(ok, &resp, json_mode, summarize_sessions)
+        }
+        "attach" => {
+            let target = first_positional(rest, &["--port", "--control-port"]).unwrap_or_default();
+            let payload = format!("{{\"target\":\"{}\"}}", escape_json(&target));
+            let (ok, resp) = call_daemon_api(port, "POST", "/runtime/attach", Some(&payload), 60_000);
+            format_cli_result(ok, &resp, json_mode, |raw| raw.to_string())
+        }
+        "release" => {
+            let Some(target) = first_positional(rest, &["--port", "--control-port"]) else {
+                return (1, String::new(), "Usage: koino release <session|endpoint|all>\n".to_string());
+            };
+            let payload = format!("{{\"target\":\"{}\"}}", escape_json(&target));
+            let (ok, resp) = call_daemon_api(port, "POST", "/runtime/stop-session", Some(&payload), 60_000);
+            format_cli_result(ok, &resp, json_mode, |_| "Released.".to_string())
         }
         "search" => {
             let mut query = String::new();
@@ -585,6 +621,27 @@ fn summarize_status(raw: &str) -> String {
     )
 }
 
+fn summarize_sessions(raw: &str) -> String {
+    let Ok(v) = parse_json(raw) else {
+        return raw.to_string();
+    };
+    let Some(items) = v.get("detected_sessions").and_then(|x| x.as_array()) else {
+        return "No active Google Colab sessions detected.\n".to_string();
+    };
+    if items.is_empty() {
+        return "No active Google Colab sessions detected.\n".to_string();
+    }
+    let mut out = String::new();
+    for it in items {
+        let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("?");
+        let ep = it.get("endpoint").and_then(|x| x.as_str()).unwrap_or("?");
+        let gpu = it.get("gpu").and_then(|x| x.as_str()).unwrap_or("?");
+        let shape = it.get("shape").and_then(|x| x.as_str()).unwrap_or("?");
+        out.push_str(&format!("[{name}] {ep} | {gpu} | {shape}\n"));
+    }
+    out
+}
+
 fn summarize_catalog(raw: &str) -> String {
     let Ok(v) = parse_json(raw) else {
         return raw.to_string();
@@ -618,6 +675,9 @@ fn cli_help_text() -> String {
             "  koino stop                              Stop Colab runtime (0.00 u/h)\n",
             "  koino test                              Run local inference test\n",
             "  koino notebook                          Open Colab notebook in browser\n",
+            "  koino sessions [--json]                 List existing Colab notebooks/runtimes on your account\n",
+            "  koino attach [session|endpoint]         Reuse an existing Colab notebook (no new allocation)\n",
+            "  koino release <session|endpoint|all>    Release a Colab session\n",
             "  koino install-cli                       Link ~/.local/bin/koino\n",
             "  koino version                           Print version\n"
         ),
