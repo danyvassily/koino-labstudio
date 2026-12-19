@@ -37,6 +37,17 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 write_json(&mut stream,200,"OK",&v.to_string())
             }else{write_json(&mut stream,409,"Conflict",r#"{"error":"Preview disabled, invalid or already managed"}"#)}
         },
+        ("GET","/lab/benchmark")=>write_json(&mut stream,200,"OK",&crate::bench::summary(&state).to_string()),
+        ("POST","/lab/benchmark")=>{
+            match crate::bench::start(&state,&serde_json::from_str(&body).unwrap_or_default()){
+                Ok(v)=>write_json(&mut stream,202,"Accepted",&v.to_string()),
+                Err(e)=>write_json(&mut stream,409,"Conflict",&serde_json::json!({"error":e}).to_string())
+            }
+        },
+        ("POST","/lab/cancel")=>{
+            let _=std::fs::write(state.data_dir.join("cancel-bench"),b"1");
+            write_json(&mut stream,202,"Accepted","{}")
+        },
         ("GET","/lab") => write_json(&mut stream,200,"OK",&crate::lab::snapshot(&state).to_string()),
         ("GET", "/status") => {
             connectors::refresh_connectors(&state);

@@ -41,3 +41,7 @@ Décodage des trames chunked fragmentées et flux Unicode. Chaque appel garde se
 ### 06 · track cached context and add a reversible reference preview
 
 Utilisation et taux de réemploi issus des compteurs natifs. L’aperçu facultatif ne modifie aucun historique et ne touche qu’aux références dupliquées explicitement signalées. Les requêtes Hermès ne sont pas recompressées.
+
+### 07 · run bounded repeatable benchmarks and persist measurements locally
+
+Le journal JSONL est append-only et lisible après interruption. Il ne contient pas les prompts. L’API limite les essais aux slots et contextes du modèle déjà chargé et exige une confirmation et un plafond pour Colab. Le nombre cible et le nombre de tokens effectivement mesurés sont distincts.

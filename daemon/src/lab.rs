@@ -29,13 +29,13 @@ impl Default for Policy{
 pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f64,pub owned:bool}
 pub struct Lab{
     pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
-    pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
+    pub benching:AtomicBool,pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
     pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
 }
 fn read<T:serde::de::DeserializeOwned>(dir:&Path,name:&str)->Option<T>{serde_json::from_slice(&fs::read(dir.join(name)).ok()?).ok()}
 impl Lab{
-    pub fn new(dir:&Path)->Self{Self{history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
-    pub fn busy(&self)->bool{self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
+    pub fn new(dir:&Path)->Self{Self{history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
+    pub fn busy(&self)->bool{self.benching.load(SeqCst)||self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
 }
 pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into()}
 pub fn error(s:&SharedState,msg:&str){phase(s,"error");let mut g=s.inner.lock().unwrap();g.last_error=Some(crate::state::sanitize_text(msg));g.state=ServerState::Error}
