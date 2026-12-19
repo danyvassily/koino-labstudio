@@ -229,6 +229,9 @@ def _halt_pidfile(name: str, marker: str):
 
 
 def start_servers():
+    import autotune
+    cold=time.monotonic()
+    policy=json.loads(os.getenv("KOINO_POLICY","{}"))
     BASE_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     MODELS_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     total_vram, _, has_gpu = probe_gpu()
@@ -274,6 +277,11 @@ def start_servers():
     if SESSION_KEY_FILE.exists():
         SESSION_KEY_FILE.chmod(0o600)
 
+    hw=autotune.hardware(BASE_DIR)
+    meta=autotune.inspect([target_dir/Path(item[1]).name for item in downloads])
+    flags=sp.check_output([str(exe),"--help"],env=env,text=True,timeout=60)
+    tuned, tuning=autotune.plan(meta,hw,CTX_SIZE,ENABLE_TTS,policy,flags)
+    loading=time.monotonic()
     params = [
         str(exe),
         "-m", str(model_path),
@@ -283,19 +291,10 @@ def start_servers():
         "--no-webui",
         "--jinja",
         "--no-context-shift",
-        "-np", "1",
-        "-c", str(CTX_SIZE),
+        *tuned,
         "--fit", "on",
         "--metrics",
     ]
-    if has_gpu:
-        params += ["-fa", "on"]
-    if CTX_SIZE > 40960:
-        params += ["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", "32768"]
-    if has_gpu and total_vram < 38000 and CTX_SIZE >= 32768:
-        params += ["-ctk", "q4_0", "-ctv", "q4_0"]
-    elif has_gpu and total_vram < 75000:
-        params += ["-ctk", "q8_0", "-ctv", "q8_0"]
     if SESSION_KEY_FILE.exists():
         params += ["--api-key-file", str(SESSION_KEY_FILE)]
 
@@ -321,6 +320,7 @@ def start_servers():
         _halt_pidfile("llm.pid", "llama-server")
         raise RuntimeError("llama-server failed to become healthy")
 
+    llm_ready=time.monotonic()
     if ENABLE_TTS:
         _halt_pidfile("tts.pid", "koino_tts_server.py")
         tts_script = Path("/content/koino_tts_server.py")
@@ -341,6 +341,11 @@ def start_servers():
                 except OSError:
                     pass
                 time.sleep(2)
+
+
+    after=autotune.hardware(BASE_DIR)
+    report=dict(before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
+    print("KOINO_REPORT "+json.dumps(report,separators=(',',':')),flush=True)
 
 
 if __name__ == "__main__":

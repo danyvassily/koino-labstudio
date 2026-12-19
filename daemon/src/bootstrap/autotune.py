@@ -1,0 +1,151 @@
+"""Read the actual GGUF headers and the assigned machine. All memory units are MiB."""
+import json, os, re, shutil, struct, time, subprocess as sp
+from math import prod
+from pathlib import Path
+MIB = 1024**2
+
+def hardware(base):
+    data = {"gpu": None, "free_disk_mib":shutil.disk_usage(base).free//MIB}
+    if Path('/proc/meminfo').exists():
+        mem = {s.split(':')[0]: int(s.split()[1])//1024 for s in Path('/proc/meminfo').read_text().splitlines() if 'kB' in s}
+        data.update(ram_mib=mem['MemTotal'],free_ram_mib=mem['MemAvailable'])
+    try:
+        cols = "name,compute_cap,driver_version,memory.total,memory.free,utilization.gpu,temperature.gpu"
+        row = sp.check_output(['nvidia-smi','--query-gpu='+cols,'--format=csv,noheader,nounits'],text=True,timeout=8).splitlines()[0]
+        gpu,arch,driver,total,free,util,temp = map(str.strip,row.split(','))
+        data.update(gpu=gpu,compute_capability=arch,driver=driver,total_mib=int(total),free_mib=int(free),
+                    utilization=int(util) if util.isdigit() else None,temperature=int(temp) if temp.isdigit() else None)
+        out=sp.check_output(['nvidia-smi'],text=True,timeout=8)
+        m=re.search(r'CUDA Version:\s*([\d.]+)',out)
+        if m: data['cuda_driver_max']=m[1]
+        if shutil.which('nvcc'):
+            m=re.search(r'release ([\d.]+)',sp.check_output(['nvcc','--version'],text=True,timeout=6))
+            if m: data['cuda_toolkit']=m[1]
+    except (OSError,ValueError,sp.SubprocessError,IndexError):
+        pass
+    return data
+
+def gguf(path):
+    size=path.stat().st_size
+    with path.open('rb') as f:
+        def take(n):
+            if n>64*MIB or n<0 or f.tell()+n>size: raise ValueError("Invalid GGUF field length")
+            b=f.read(n)
+            if len(b)!=n: raise ValueError("Short GGUF field")
+            return b
+        def num(t): return struct.unpack('<'+t,take(struct.calcsize('<'+t)))[0]
+        def string(keep=True):
+            n=num('Q')
+            if not keep:
+                if n>size-f.tell():raise ValueError("Truncated GGUF string")
+                f.seek(n,1)
+                return
+            return take(n).decode(errors='replace')
+        formats={0:'B',1:'b',2:'H',3:'h',4:'I',5:'i',6:'f',7:'?',10:'Q',11:'q',12:'d'}
+        def field(t,keep,depth=0):
+            if t==8:return string(keep)
+            if t in formats:return num(formats[t])
+            if t!=9 or depth>1:raise ValueError("Invalid GGUF metadata")
+            typ,n=num('I'),num('Q')
+            if n>16000000: raise ValueError("Oversized GGUF array")
+            if typ in formats and (not keep or n>4096):
+                f.seek(n*struct.calcsize('<'+formats[typ]),1)
+                return
+            if keep and n<=4096:return [field(typ,True,depth+1) for _ in range(n)]
+            for _ in range(n):field(typ,False,depth+1)
+        if take(4)!=b'GGUF' or num('I') not in (2,3):raise ValueError("GGUF v2/v3 expected")
+        count,kv=num('Q'),num('Q')
+        if count>2000000 or kv>100000: raise ValueError("Invalid tensor count")
+        meta={}
+        for _ in range(kv):
+            k=string()
+            keep=not k.startswith('tokenizer.') or k=='tokenizer.chat_template'
+            value=field(num('I'),keep)
+            if keep:meta[k]=value
+        tensors=[]
+        for _ in range(count):
+            name=string()
+            n=num('I')
+            if not 1<=n<=4:raise ValueError("Invalid tensor rank")
+            dims=[num('Q') for _ in range(n)]
+            typ,offset=num('I'),num('Q')
+            tensors.append((offset,name,prod(dims),typ))
+        a=int(meta.get('general.alignment',32))
+        if a<1 or a>65536:raise ValueError("Invalid alignment")
+        data=(f.tell()+a-1)//a*a
+        tensors.sort()
+        rows=[]
+        for i,(off,name,params,typ) in enumerate(tensors):
+            end=tensors[i+1][0] if i+1<count else size-data
+            if not off<end<=size-data:raise ValueError("Invalid tensor span")
+            rows.append((name,params,typ,end-off))
+        return meta,rows
+
+def inspect(paths):
+    rows=[]; meta={}
+    for path in paths:
+        m,ts=gguf(path)
+        if meta and m.get('general.architecture',meta['general.architecture'])!=meta['general.architecture']:
+            raise ValueError('Mixed GGUF architectures')
+        if not meta:meta=m
+        rows+=ts
+    arch=meta['general.architecture']
+    def get(k,default=0):return meta.get(arch+'.'+k,default)
+    def maxval(v):return max(v,default=0) if isinstance(v,list) else v
+    hs=maxval(get('attention.head_count'))
+    layers=get('block_count')
+    kv=get('attention.head_count_kv',hs)
+    dim=get('embedding_length')//max(1,hs)
+    key=maxval(get('attention.key_length',dim))
+    val=maxval(get('attention.value_length',key))
+    attn={int(m[1]) for name,*_ in rows if (m:=re.search(r'blk\.(\d+)\.attn_(k|qkv)\.',name))}
+    hybrid=bool(get('ssm.state_size') or any('ssm_' in n for n,*_ in rows))
+    experts=get('expert_count')
+    ngrams=[(n,b) for n,_,_,b in rows if re.search(r'(^|\.)per_layer_token_embd(\.|$)',n)]
+    heads=(sum(kv[i] for i in attn if i<len(kv)) if isinstance(kv,list) and attn else
+           sum(kv) if isinstance(kv,list) else kv*(len(attn) if hybrid and attn else layers))
+    tmpl=meta.get('tokenizer.chat_template','')
+    return dict(architecture=arch,layers=layers,heads=hs,kv_heads=kv,key_dim=key,value_dim=val,
+        parameters=sum(t[1] for t in rows),file_type=meta.get('general.file_type'),
+        quantization=paths[0].name,native_ctx=get('context_length'),experts=experts,active_experts=get('expert_used_count'),
+        kind=('hybrid ' if hybrid else '')+('MoE' if experts else 'dense'),embedding=get('embedding_length'),
+        kv_elements=heads*(key+val),weights_mib=sum(t[3] for t in rows)/MIB,
+        engram_mib=sum(t[1] for t in ngrams)/MIB,engram_names=[n for n,_ in ngrams][:12],
+        mtp=any('.nextn.' in n or 'mtp.' in n for n,*_ in rows),thinking='enable_thinking' in tmpl,
+        effort=[e for e in ('low','medium','high') if 'reasoning_effort' in tmpl and ("'"+e+"'" in tmpl or '"'+e+'"' in tmpl)])
+
+def plan(meta,hw,ctx,tts,policy,flags):
+    profile=policy.get('profile','AUTO')
+    slots=policy.get('slots',1) or 1
+    if slots not in (1,2,4,8):raise ValueError('Invalid slots')
+    free=hw.get('free_mib',0)
+    if not hw.get('gpu') and os.getenv('KOINO_REQUESTED_GPU','CPU')!='CPU':
+        raise RuntimeError('No assigned CUDA GPU')
+    total=ctx*slots
+    if meta['native_ctx'] and ctx>meta['native_ctx'] and not (meta['architecture']=='qwen3' and ctx<=131072):
+        raise ValueError('Context exceeds native limit. Reduce context or choose a compatible model.')
+    reserve=max(512,free*.08);workspace=384+64*slots;compute=256+128*slots
+    voice=2304 if tts else 0
+    kv=policy.get('kv','auto') if profile=='EXPERT' else 'auto'
+    def estimate(t):
+        return meta['kv_elements']*total*{'f16':2,'q8_0':34/32,'q4_0':18/32}[t]/MIB
+    target=free-reserve-workspace-compute-voice
+    if kv=='auto':
+        options=['f16','q8_0','q4_0'] if profile!='QUALITY' else ['f16']
+        if profile=='ECO':options=['q8_0','q4_0']
+        kv=next((k for k in options if meta['weights_mib']+estimate(k)<=target),options[-1])
+    flash=policy.get('flash','auto') if profile=='EXPERT' else 'auto'
+    if not hw.get('gpu') or flash=='off' or '--flash-attn' not in flags:
+        kv='f16';flash='off'
+    elif kv!='f16' or profile=='FAST':flash='on'
+    args=['-np',str(slots),'-c',str(total)]
+    if '--flash-attn' in flags:args+=['-fa',flash]
+    if kv!='f16':args+=['-ctk',kv,'-ctv',kv]
+    if '--cont-batching' in flags and slots>1:args+=['--cont-batching']
+    if ctx>meta['native_ctx']>0:args+=['--rope-scaling','yarn','--rope-scale',str((ctx+meta['native_ctx']-1)//meta['native_ctx']),'--yarn-orig-ctx',str(meta['native_ctx'])]
+    gpu=max(0,min(meta['weights_mib'],target-estimate(kv)))
+    cpu=meta['weights_mib']-gpu
+    if hw.get('gpu') and target<estimate(kv) or cpu>hw.get('free_ram_mib',float('inf'))+meta['engram_mib']:
+        raise MemoryError('Insufficient memory. Reduce slots/context or choose a smaller quantization.')
+    return args,dict(profile=profile,slots=slots,context_per_slot=ctx,kv=kv,flash=flash,estimated_mib=dict(
+        weights_gpu=gpu,weights_cpu=cpu,kv=estimate(kv),cuda=workspace,compute=compute,tts=voice,reserve=reserve))

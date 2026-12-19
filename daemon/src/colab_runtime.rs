@@ -956,7 +956,10 @@ fn start_runtime_with_target(
         let _ = fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600));
     }
 
+    let tuning=stage.join("autotune.py");
+    if fs::write(&tuning,include_str!("bootstrap/autotune.py")).is_err(){rollback_colab_session_on_failure(&colab,&session_name,&state,"upload","Cannot stage AutoTune",created_by_koino);return}
     let uploads = [
+        (tuning.as_path(),"/content/autotune.py"),
         (key_file.as_path(), "/content/koino-session.key"),
         (server_py.as_path(), "/content/koino_colab_server.py"),
         (tts_py.as_path(), "/content/koino_tts_server.py"),
@@ -1018,7 +1021,8 @@ fn start_runtime_with_target(
         }
     );
 
-    // Execute launcher strictly via stdin pipe (secrets never written to remote files)
+    let policy=serde_json::to_string(&*state.lab.policy.lock().unwrap()).unwrap();
+    let launch_script=format!("import os\nos.environ['KOINO_POLICY']={policy:?}\nos.environ['KOINO_REQUESTED_GPU']={:?}\n{launch_script}",cfg.gpu_type);
     let mut cmd = colab_command(&colab, &state.data_dir);
     cmd.args(["exec", "--timeout", "1200", "-s", &session_name])
         .stdin(Stdio::piped())
@@ -1046,6 +1050,14 @@ fn start_runtime_with_target(
         rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &msg, created_by_koino);
         return;
     }
+    for line in String::from_utf8_lossy(&exec_out.stdout).lines(){
+        if let Some((_,data))=line.split_once("KOINO_REPORT ") && let Ok(v)=serde_json::from_str::<serde_json::Value>(data){
+            let mut g=state.inner.lock().unwrap();
+            g.vram_total_mb=v["after"]["total_mib"].as_u64();g.vram_free_mb=v["after"]["free_mib"].as_u64();
+            drop(g);*state.lab.hw.lock().unwrap()=v;
+        }
+    }
+    let actual=state.lab.hw.lock().unwrap()["after"]["gpu"].as_str().map(str::to_string);
     update_step(&state, &boot_task_id, "model", "done", "Model ready");
 
     update_step(&state, &boot_task_id, "tunnel", "active", "Connecting SSH");
@@ -1067,7 +1079,7 @@ fn start_runtime_with_target(
         g.llm_online = probe_tcp(cfg.llm_upstream_port);
         g.tts_online = if cfg.enable_tts { probe_tcp(cfg.tts_upstream_port) } else { false };
         g.active_sessions = 1;
-        g.gpu_active = Some(cfg.gpu_type);
+        g.gpu_active=actual;
         g.started_at = Some(now);
         g.last_activity_at = Some(now);
         g.last_error = None;

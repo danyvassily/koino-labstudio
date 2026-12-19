@@ -21,3 +21,7 @@ Les tests hors ligne précèdent les essais matériels. Ne jamais fermer une ses
 ### 01 · guard gateway and control routes, queue wakeups and verify session ownership
 
 Authentification distincte sur les deux API, fichier de session privé et vérification de la liste distante avant et après arrêt. Le premier contact SSH utilise accept-new et une empreinte par session. Le réveil exige une autorisation et un budget. Vérification initiale des 21 tests Rust réussie.
+
+### 02 · inspect GPU and GGUF tensors before sizing KV memory
+
+Les métadonnées sont lues dans chaque partie avec contrôle des bornes. Le rapport sépare la mémoire estimée et les mesures avant/après lancement. Validation sur en-tête synthétique, saturation et GPU absent.
