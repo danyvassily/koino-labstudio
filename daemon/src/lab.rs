@@ -20,10 +20,10 @@ pub struct Policy{
     pub daily_cu:f64,pub monthly_cu:f64,pub allow_wake:bool,pub stop_at_limit:bool,
     pub profile:String,pub slots:usize,pub thinking:String,pub speculative:bool,
     pub cache_gb:u64,pub router:bool,pub kv:String,pub flash:String,pub engram:String,
-    pub per_client:usize,pub compression:bool
+    pub per_client:usize,pub compression:bool,pub spec_verdict:std::collections::BTreeMap<String,String>
 }
 impl Default for Policy{
-    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false}}
+    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false,spec_verdict:Default::default()}}
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f64,pub owned:bool}

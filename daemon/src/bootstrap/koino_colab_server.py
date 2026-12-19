@@ -281,6 +281,10 @@ def start_servers():
     meta=autotune.inspect([target_dir/Path(item[1]).name for item in downloads])
     flags=sp.check_output([str(exe),"--help"],env=env,text=True,timeout=60)
     tuned, tuning=autotune.plan(meta,hw,CTX_SIZE,ENABLE_TTS,policy,flags)
+    verdict=policy.get('spec_verdict',{}).get(MODEL_REPO+'/'+MODEL_FILE)
+    feature_args,features=autotune.features(meta,flags,policy,verdict)
+    tuned+=feature_args
+    tuning.update(features)
     loading=time.monotonic()
     params = [
         str(exe),

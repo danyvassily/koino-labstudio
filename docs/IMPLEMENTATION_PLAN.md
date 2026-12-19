@@ -25,3 +25,7 @@ Authentification distincte sur les deux API, fichier de session privé et vérif
 ### 02 · inspect GPU and GGUF tensors before sizing KV memory
 
 Les métadonnées sont lues dans chaque partie avec contrôle des bornes. Le rapport sépare la mémoire estimée et les mesures avant/après lancement. Validation sur en-tête synthétique, saturation et GPU absent.
+
+### 03 · gate Engram, thinking and experimental speculation on actual capabilities
+
+Les indicateurs réels du serveur b13304 et les noms de tenseurs conditionnent les options. Les variantes T4 UD-Q3_K_XL 8192, L4 UD-IQ4_XS 16384, A100 UD-Q4_K_XL 32768 sont des hypothèses à mesurer avec un slot et sans voix. Test des options incompatibles et du retrait de la spéculation.

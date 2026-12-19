@@ -149,3 +149,36 @@ def plan(meta,hw,ctx,tts,policy,flags):
         raise MemoryError('Insufficient memory. Reduce slots/context or choose a smaller quantization.')
     return args,dict(profile=profile,slots=slots,context_per_slot=ctx,kv=kv,flash=flash,estimated_mib=dict(
         weights_gpu=gpu,weights_cpu=cpu,kv=estimate(kv),cuda=workspace,compute=compute,tts=voice,reserve=reserve))
+
+def features(meta, flags, policy, verdict=None):
+    supported = all(x in flags for x in ('--load-mode','--lazy-mode','--override-tensor'))
+    capable = bool(meta.get('engram_names') and supported)
+    mode = policy.get('engram','auto')
+    args=[]
+    if mode=='on' and not capable:
+        raise ValueError('No verified per_layer_token_embd tensor or missing mmap flags')
+    if capable and mode!='off':
+        args+=['--load-mode','mmap','--lazy-mode','on','-ot','per_layer_token_embd=CPU']
+    elif capable and mode=='off':
+        args+=['--lazy-mode','off']
+    choices=['AUTO']
+    if '--reasoning' in flags and meta.get('thinking'):
+        choices+=['OFF']
+        if '--chat-template-kwargs' in flags:
+            choices += [v.upper() for v in meta['effort']]
+    thinking=policy.get('thinking','AUTO')
+    if thinking not in choices:raise ValueError('Unsupported thinking level: '+thinking)
+    if thinking=='OFF':
+        args+=['--reasoning','off']
+        if '--chat-template-kwargs' in flags and meta.get('effort'):
+            args+=['--chat-template-kwargs',json.dumps({'reasoning_effort':'off','enable_thinking':False})]
+    elif thinking!='AUTO':
+        args+=['--chat-template-kwargs',json.dumps({'enable_thinking':True,'reasoning_effort':thinking.lower()})]
+    spec='none'
+    if policy.get('speculative') and '--spec-type' in flags and verdict!='slower':
+        if meta.get('mtp') and 'draft-mtp' in flags:spec='draft-mtp'
+        elif 'ngram-simple' in flags:spec='ngram-simple'
+        if spec!='none':args+=['--spec-type',spec]
+    if '--cache-ram' in flags:args+=['--cache-ram','512']
+    return args,dict(engram=capable and mode!='off',supported_thinking=choices,
+                     thinking=thinking,speculative=spec,draft_model_supported='--spec-draft-model' in flags)

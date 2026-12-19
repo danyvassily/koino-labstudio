@@ -30,3 +30,15 @@ class Engine(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d,patch.object(a.sp,'check_output',side_effect=FileNotFoundError):
             self.assertIsNone(a.hardware(d)['gpu'])
+
+class Features(unittest.TestCase):
+    def test_feature_gates(self):
+        flags='--load-mode --lazy-mode --override-tensor --reasoning --chat-template-kwargs --spec-type ngram-simple'
+        self.assertEqual(a.features({},flags,{})[0],[])
+        m=dict(engram_names=['per_layer_token_embd.weight'],thinking=True,effort=['low'])
+        args,info=a.features(m,flags,dict(thinking='LOW',speculative=True))
+        self.assertIn('per_layer_token_embd=CPU',args)
+        self.assertIn('ngram-simple',args)
+        with self.assertRaises(ValueError): a.features(m,flags,dict(thinking='HIGH'))
+        self.assertNotIn('--spec-type',a.features(m,flags,dict(speculative=True),'slower')[0])
+        self.assertNotIn('-ot',a.features(m,'--lazy-mode',{})[0])
