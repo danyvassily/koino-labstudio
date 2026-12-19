@@ -83,6 +83,7 @@ pub fn ensure_colab_keyring_env(data_dir: &Path) -> (String, String) {
 pub fn colab_command(colab_bin: &Path, data_dir: &Path) -> Command {
     let (pythonpath, keyring_file) = ensure_colab_keyring_env(data_dir);
     let mut cmd = Command::new(colab_bin);
+    cmd.env("PYTHONUNBUFFERED","1").env("COLAB_CLI_REQUEST_TIMEOUT","75");
     cmd.env("PATH", augmented_path())
         .env("PYTHON_KEYRING_BACKEND", "koino_keyring.PrivateFileKeyring")
         .env("PYTHONPATH", pythonpath)

@@ -45,3 +45,7 @@ Utilisation et taux de réemploi issus des compteurs natifs. L’aperçu faculta
 ### 07 · run bounded repeatable benchmarks and persist measurements locally
 
 Le journal JSONL est append-only et lisible après interruption. Il ne contient pas les prompts. L’API limite les essais aux slots et contextes du modèle déjà chargé et exige une confirmation et un plafond pour Colab. Le nombre cible et le nombre de tokens effectivement mesurés sont distincts.
+
+### 08 · isolate concurrent requests and age priority tickets
+
+Les limites par client et le vieillissement des priorités s’appliquent aux requêtes en attente. Le serveur fixe un contexte par slot et un total multiplié par le nombre de slots. Aucune conversation n’est fusionnée. Concurrence et ordre validés hors ligne.

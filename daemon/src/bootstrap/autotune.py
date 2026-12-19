@@ -116,7 +116,11 @@ def inspect(paths):
 
 def plan(meta,hw,ctx,tts,policy,flags):
     profile=policy.get('profile','AUTO')
-    slots=policy.get('slots',1) or 1
+    slots=policy.get('slots',1)
+    if slots==0:
+        room=hw.get('free_mib',0)*.85-meta['weights_mib']-2048-(2304 if tts else 0)
+        cost=meta['kv_elements']*ctx*2/MIB+256
+        slots=next((n for n in (8,4,2) if room>=n*cost and '--cont-batching' in flags),1)
     if slots not in (1,2,4,8):raise ValueError('Invalid slots')
     free=hw.get('free_mib',0)
     if not hw.get('gpu') and os.getenv('KOINO_REQUESTED_GPU','CPU')!='CPU':

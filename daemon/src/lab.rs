@@ -28,13 +28,13 @@ impl Default for Policy{
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f64,pub owned:bool}
 pub struct Lab{
-    pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
+    pub line:Mutex<Line>,pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
     pub benching:AtomicBool,pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
     pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
 }
 fn read<T:serde::de::DeserializeOwned>(dir:&Path,name:&str)->Option<T>{serde_json::from_slice(&fs::read(dir.join(name)).ok()?).ok()}
 impl Lab{
-    pub fn new(dir:&Path)->Self{Self{history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
+    pub fn new(dir:&Path)->Self{Self{line:Mutex::new(Line::default()),history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
     pub fn busy(&self)->bool{self.benching.load(SeqCst)||self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
 }
 pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into()}
@@ -139,16 +139,43 @@ pub fn snapshot(s:&SharedState)->Value{
     let recent=s.lab.history.lock().unwrap().clone();
     let ctx=s.config.read().unwrap().context_length;
     let summary=crate::context::summary(recent.iter().find(|r|r["channel"]=="text"),ctx as u64);
-    json!({"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
+    json!({"clients":s.lab.line.lock().unwrap().clients.clone(),"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
 }
 
-pub struct Permit(Arc<SharedState>);
-impl Drop for Permit{fn drop(&mut self){ self.0.lab.active.fetch_sub(1,SeqCst);self.0.touch_activity(); }}
-pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,_client:&str)->Result<Permit,&'static str>{
+
+#[derive(Default)]
+pub struct Line{
+    next:u64, tickets:Vec<(u64,String,Instant)>,
+    clients:std::collections::BTreeMap<String,usize>,
+}
+impl Line{
+    fn join(&mut self,client:&str)->u64{
+        self.next+=1;self.tickets.push((self.next,client.into(),Instant::now()));self.next
+    }
+    fn pick(&self,limit:usize)->Option<u64>{
+        self.tickets.iter().filter(|(_,name,_)|self.clients.get(name).copied().unwrap_or(0)<limit)
+            .min_by_key(|(id,name,when)|{
+                let priority=if when.elapsed().as_secs()>=8{0}else if name=="Hermes Agent"{1}else{2};
+                (priority,*id)
+            }).map(|x|x.0)
+    }
+}
+pub struct Permit(Arc<SharedState>,String);
+impl Drop for Permit{
+    fn drop(&mut self){
+        let s=&self.0;
+        let mut line=s.lab.line.lock().unwrap();
+        if let Some(n)=line.clients.get_mut(&self.1){*n-=1;if *n==0{line.clients.remove(&self.1);}}
+        s.touch_activity();
+        s.lab.active.fetch_sub(1,SeqCst);
+    }
+}
+pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str)->Result<Permit,&'static str>{
     let p=s.lab.policy.lock().unwrap().clone();
     if s.lab.pending.fetch_add(1,SeqCst)>=p.queue{
         s.lab.pending.fetch_sub(1,SeqCst);return Err("queue full")
     }
+    let id=s.lab.line.lock().unwrap().join(client);
     let result=(||{
         let start=Instant::now();
         let _=socket.set_read_timeout(Some(Duration::from_millis(5)));
@@ -158,7 +185,13 @@ pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,_client:&str)->Resu
             if matches!(socket.peek(&mut [0u8;1]),Ok(0)){return Err("client left")}
             let mode=s.current_state();
             if mode==ServerState::Running || s.no_colab.load(SeqCst){
-                if s.lab.active.fetch_update(SeqCst,SeqCst,|n|(n<p.slots.max(1)).then_some(n+1)).is_ok(){return Ok(Permit(s.clone()))}
+                let cap=s.lab.hw.lock().unwrap()["plan"]["slots"].as_u64().unwrap_or(1) as usize;
+                let mut line=s.lab.line.lock().unwrap();
+                if s.lab.active.load(SeqCst)<cap && line.pick(p.per_client)==Some(id){
+                    s.lab.active.fetch_add(1,SeqCst);
+                    *line.clients.entry(client.into()).or_default()+=1;
+                    return Ok(Permit(s.clone(),client.into()))
+                }
             }else if mode==ServerState::Stopped && !requested{
                 if !s.config.read().unwrap().auto_wake||!allowed(s,true){return Err("wake not authorized")}
                 requested=true;
@@ -168,9 +201,18 @@ pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,_client:&str)->Resu
                 }
             }else if matches!(mode,ServerState::Stopping|ServerState::Error){return Err("runtime unavailable")}
             if start.elapsed().as_secs()>=p.wait_s{return Err("queue timeout")}
-            thread::sleep(Duration::from_millis(100))
+            thread::sleep(Duration::from_millis(40))
         }
     })();
     let _=socket.set_read_timeout(None);
+    s.lab.line.lock().unwrap().tickets.retain(|t|t.0!=id);
     s.lab.pending.fetch_sub(1,SeqCst);result
+}
+#[test]
+fn fair_queue(){
+    let mut line=Line::default();
+    let slow=line.join("A");let fast=line.join("Hermes Agent");
+    assert_eq!(line.pick(1),Some(fast));
+    line.clients.insert("Hermes Agent".into(),1);assert_eq!(line.pick(1),Some(slow));
+    line.clients.clear();line.tickets[0].2-=Duration::from_secs(10);assert_eq!(line.pick(1),Some(slow))
 }
