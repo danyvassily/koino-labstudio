@@ -33,3 +33,7 @@ Les indicateurs réels du serveur b13304 et les noms de tenseurs conditionnent l
 ### 04 · resume and verify versioned multipart weights on VM storage
 
 Le disque de la VM sert à l’exécution. Le cache Drive est facultatif. Les temps proviennent des transferts observés. Validation de la reprise HTTP 206 et de l’annulation par simulation.
+
+### 05 · measure queue latency and first visible SSE output using native token counts
+
+Décodage des trames chunked fragmentées et flux Unicode. Chaque appel garde ses mesures en mémoire sans stocker son texte. La connexion locale à SSH ne représente pas le temps réseau complet. Aucun rejeu après écriture.

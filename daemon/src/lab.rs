@@ -30,11 +30,11 @@ pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f
 pub struct Lab{
     pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
     pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
-    pub started:Instant,pub active:AtomicUsize
+    pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
 }
 fn read<T:serde::de::DeserializeOwned>(dir:&Path,name:&str)->Option<T>{serde_json::from_slice(&fs::read(dir.join(name)).ok()?).ok()}
 impl Lab{
-    pub fn new(dir:&Path)->Self{Self{op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
+    pub fn new(dir:&Path)->Self{Self{history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
     pub fn busy(&self)->bool{self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
 }
 pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into()}
@@ -136,7 +136,8 @@ pub fn snapshot(s:&SharedState)->Value{
     let phase=s.lab.phase.lock().unwrap().clone();
     let policy=s.lab.policy.lock().unwrap().clone();
     let lease=s.lab.lease.lock().unwrap().clone();
-    json!({"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
+    let recent=s.lab.history.lock().unwrap().clone();
+    json!({"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
 }
 
 pub struct Permit(Arc<SharedState>);

@@ -114,7 +114,9 @@ pub fn spawn_proxy_listener(state: Arc<SharedState>, kind: ProxyKind) -> std::io
 }
 
 fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind) {
-    let _ = client.set_read_timeout(Some(Duration::from_millis(350)));
+    let received=Instant::now();
+    let _=client.set_nodelay(true);
+    let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
     let mut initial_buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     while initial_buf.len() < 16_384 {
@@ -163,6 +165,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     };
     let upstream_addr: SocketAddr = ([127, 0, 0, 1], upstream_port).into();
 
+    let admission=Instant::now();
     let _admission=if intent==RequestIntent::Inference{
         match crate::lab::admit(&state,&client,&client_name){
             Ok(permit)=>Some(permit),
@@ -180,8 +183,11 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
         initial_buf
     };
 
+    let dialing=Instant::now();
     match TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
         Ok(mut upstream) => {
+            let _=upstream.set_nodelay(true);
+            let _=upstream.set_read_timeout(Some(Duration::from_secs(1200)));
             if intent == RequestIntent::Inference {
                 state.touch_activity();
             }
@@ -197,6 +203,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
                 channel,
                 &client_name,
                 &endpoint,
+                [received,admission,dialing],
             );
         }
         Err(_) => {
@@ -277,6 +284,16 @@ impl ActiveInferenceGuard {
         self.finished = true;
         let duration_ms = self.started.elapsed().as_millis().max(1) as u64;
         let metrics = self.inspector.finalize(duration_ms);
+        let i=&self.inspector;
+        let [arrival,queue,dial]=i.stages;
+        let mut log=self.state.lab.history.lock().unwrap();
+        log.push_front(serde_json::json!({"at":crate::state::unix_now(),"client":self.client_name,"channel":self.channel,
+            "status":metrics.status_code,"receive_ms":(queue-arrival).as_millis(),"wait_ms":(dial-queue).as_millis(),
+            "upstream_connect_ms":i.upstream.saturating_duration_since(dial).as_millis(),"prompt_ms":i.prompt_ms,
+            "ttft_ms":i.first,"visible_ms":i.visible,"total_ms":arrival.elapsed().as_millis(),"cached":i.cached,
+            "prompt":metrics.prompt_tokens,"completion":metrics.completion_tokens,"reasoning":i.reason,
+            "drafted":i.drafted,"accepted":i.accepted,"native_tps":(i.predicted_per_second_tenths>0).then_some(i.predicted_per_second_tenths as f64/10.)}));
+        log.truncate(100);drop(log);
         self.state.finish_inference_request(
             &self.channel,
             &self.client_name,
@@ -311,7 +328,11 @@ struct ResponseTokenInspector {
     is_chunked: bool,
     content_length: Option<usize>,
     body_bytes_seen: usize,
-    line_buf: String,
+    line_buf: Vec<u8>,
+    chunks: Vec<u8>,
+    stages:[Instant;3], upstream:Instant,
+    first:Option<u64>, visible:Option<u64>,prompt_ms:Option<f64>,cached:Option<u64>,reason:Option<u64>,
+    accepted:Option<u64>,drafted:Option<u64>,
     json_buf: Vec<u8>,
     streaming_deltas: u64,
     prompt_tokens: u64,
@@ -330,7 +351,8 @@ impl ResponseTokenInspector {
             is_chunked: false,
             content_length: None,
             body_bytes_seen: 0,
-            line_buf: String::new(),
+            line_buf: Vec::new(),chunks:Vec::new(),stages:[Instant::now();3],upstream:Instant::now(),
+            first:None,visible:None,prompt_ms:None,cached:None,reason:None,accepted:None,drafted:None,
             json_buf: Vec::with_capacity(4096),
             streaming_deltas: 0,
             prompt_tokens: 0,
@@ -384,35 +406,35 @@ impl ResponseTokenInspector {
     }
 
     fn feed_body(&mut self, body_chunk: &[u8], state: &Arc<SharedState>) {
-        self.body_bytes_seen += body_chunk.len();
-        if self.is_sse {
-            let txt = String::from_utf8_lossy(body_chunk);
-            self.line_buf.push_str(&txt);
-            while let Some(nl) = self.line_buf.find('\n') {
-                let line = self.line_buf[..nl].trim().to_string();
-                self.line_buf.drain(..nl + 1);
-                if let Some(payload) = line.strip_prefix("data:") {
-                    let data = payload.trim();
-                    if data == "[DONE]" {
-                        self.response_complete = true;
-                    } else if !data.is_empty() {
-                        self.inspect_json_fragment(data, state);
-                    }
+        if self.is_chunked {
+            self.chunks.extend_from_slice(body_chunk);
+            loop {
+                let Some(i)=self.chunks.windows(2).position(|w|w==b"\r\n") else{break};
+                let Ok(n)=usize::from_str_radix(String::from_utf8_lossy(&self.chunks[..i]).split(';').next().unwrap().trim(),16) else{break};
+                if n>4194304 {self.chunks.clear();return}
+                if self.chunks.len()<i+4+n{break}
+                let content=self.chunks[i+2..i+2+n].to_vec();
+                self.chunks.drain(..i+4+n);
+                if n==0{self.response_complete=true;break}
+                self.payload(&content,state);
+            }
+            if self.chunks.len()>4194304{self.chunks.clear()}
+        }else{self.payload(body_chunk,state)}
+    }
+    fn payload(&mut self,bytes:&[u8],state:&Arc<SharedState>){
+        self.body_bytes_seen+=bytes.len();
+        if self.is_sse{
+            self.line_buf.extend_from_slice(bytes);
+            while let Some(n)=self.line_buf.iter().position(|b|*b==10){
+                let row:Vec<_>=self.line_buf.drain(..=n).collect();
+                if let Some(txt)=String::from_utf8_lossy(&row).trim().strip_prefix("data:"){
+                    if txt.trim()=="[DONE]"{self.response_complete=true}
+                    else{self.inspect_json_fragment(txt.trim(),state)}
                 }
             }
-        } else if self.json_buf.len() < 262_144 {
-            let remaining = 262_144 - self.json_buf.len();
-            let take = body_chunk.len().min(remaining);
-            self.json_buf.extend_from_slice(&body_chunk[..take]);
-            if self.is_chunked && self.json_buf.windows(5).any(|w| w == b"0\r\n\r\n") {
-                self.response_complete = true;
-            }
-        }
-        if let Some(cl) = self.content_length
-            && self.body_bytes_seen >= cl
-        {
-            self.response_complete = true;
-        }
+            if self.line_buf.len()>1048576{self.line_buf.clear()}
+        }else if self.json_buf.len()+bytes.len()<=4194304{self.json_buf.extend_from_slice(bytes)}
+        if self.content_length.is_some_and(|n|self.body_bytes_seen>=n){self.response_complete=true}
     }
 
     fn inspect_json_fragment(&mut self, json_str: &str, state: &Arc<SharedState>) {
@@ -424,17 +446,22 @@ impl ResponseTokenInspector {
             && let Some(delta) = first.get("delta")
         {
             let has_content = delta.get("content").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
-            let has_reasoning = delta.get("reasoning_content").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
+            let has_reasoning = delta.get("reasoning_content").or_else(||delta.get("reasoning")).and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
             if has_content || has_reasoning {
+                let ms=self.stages[0].elapsed().as_millis() as u64;
+                self.first.get_or_insert(ms);
+                if has_content{self.visible.get_or_insert(ms);}
                 self.streaming_deltas += 1;
-                state.update_inflight_tokens(self.streaming_deltas);
             }
         }
         self.extract_usage_and_timings(&val);
+        if self.completion_tokens>0{state.update_inflight_tokens(self.completion_tokens)}
     }
 
     fn extract_usage_and_timings(&mut self, val: &crate::json_util::JsonValue) {
         if let Some(usage) = val.get("usage") {
+            self.cached=usage.get("prompt_tokens_details").and_then(|d|d.get("cached_tokens")).and_then(|n|n.as_u64()).or(self.cached);
+            self.reason=usage.get("completion_tokens_details").and_then(|d|d.get("reasoning_tokens")).and_then(|n|n.as_u64()).or(self.reason);
             if let Some(pt) = usage.get("prompt_tokens").and_then(|v| v.as_u64()) {
                 self.prompt_tokens = pt;
             }
@@ -443,6 +470,10 @@ impl ResponseTokenInspector {
             }
         }
         if let Some(timings) = val.get("timings") {
+            self.cached=timings.get("cache_n").and_then(|n|n.as_u64()).or(self.cached);
+            self.prompt_ms=timings.get("prompt_ms").and_then(|n|n.as_f64()).or(self.prompt_ms);
+            self.drafted=timings.get("draft_n").and_then(|n|n.as_u64()).or(self.drafted);
+            self.accepted=timings.get("draft_n_accepted").and_then(|n|n.as_u64()).or(self.accepted);
             if self.prompt_tokens == 0
                 && let Some(pn) = timings.get("prompt_n").and_then(|v| v.as_u64())
             {
@@ -471,8 +502,8 @@ impl ResponseTokenInspector {
             {
                 self.extract_usage_and_timings(&val);
             }
-        } else if self.is_sse && !self.line_buf.trim().is_empty() {
-            let line = self.line_buf.trim().to_string();
+        } else if self.is_sse && !String::from_utf8_lossy(&self.line_buf).trim().is_empty() {
+            let line = String::from_utf8_lossy(&self.line_buf).trim().to_string();
             if let Some(payload) = line.strip_prefix("data:") {
                 let data = payload.trim();
                 if data != "[DONE]" && !data.is_empty()
@@ -483,7 +514,7 @@ impl ResponseTokenInspector {
             }
         }
 
-        let completion = if self.completion_tokens > 0 { self.completion_tokens } else { self.streaming_deltas };
+        let completion = self.completion_tokens;
         let tps_tenths = if self.predicted_per_second_tenths > 0 {
             self.predicted_per_second_tenths
         } else if completion > 0 && duration_ms > 0 {
@@ -513,6 +544,7 @@ fn pipe_bidirectional(
     channel: &str,
     client_name: &str,
     endpoint: &str,
+    stages:[Instant;3],
 ) {
     let Ok(mut client_w) = client.try_clone() else {
         return;
@@ -527,7 +559,9 @@ fn pipe_bidirectional(
     });
 
     let mut guard_opt = if track_inference {
-        Some(ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, endpoint))
+        let mut guard=ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, endpoint);
+        guard.inspector.stages=stages;
+        Some(guard)
     } else {
         None
     };
@@ -557,6 +591,7 @@ fn pipe_bidirectional(
     if let Some(mut g) = guard_opt {
         g.complete();
     }
+    let _ = upstream_r.shutdown(Shutdown::Both);
     let _ = client_w.shutdown(Shutdown::Both);
     let _ = t.join();
     if track_inference {

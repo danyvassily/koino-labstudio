@@ -280,6 +280,8 @@ impl AppConfig {
         {
             cfg.tts_listen_port = n as u16;
         }
+        if let Some(n)=val.get("llm_upstream_port").and_then(|v|v.as_u64()).filter(|v|(1024..=65535).contains(v)){cfg.llm_upstream_port=n as u16;}
+        if let Some(n)=val.get("tts_upstream_port").and_then(|v|v.as_u64()).filter(|v|(1024..=65535).contains(v)){cfg.tts_upstream_port=n as u16;}
         if let Some(n) = val.get("control_port").and_then(|v| v.as_u64())
             && (1024..=65535).contains(&n)
         {
