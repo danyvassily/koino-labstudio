@@ -205,7 +205,7 @@ pub fn refresh_detected_sessions(state: &Arc<SharedState>) -> Vec<DetectedColabS
         g.detected_sessions.clear();
         return Vec::new();
     }
-    let out = colab_command(&colab, &state.data_dir).arg("sessions").output();
+    let out = crate::lab::run(colab_command(&colab,&state.data_dir).arg("sessions"),35).and_then(|o|if o.status.success(){Ok(o)}else{Err(std::io::Error::other("sessions failed"))});
     if let Ok(o) = out {
         let txt = format!(
             "{}\n{}",
@@ -608,27 +608,16 @@ fn rollback_colab_session_on_failure(
     err: &str,
     created_by_koino: bool,
 ) {
+    let _=colab_bin;
+    let text=crate::state::sanitize_text(err);
+    fail_task(state,&format!("boot-{session_name}"),failed_step,&text);
     if created_by_koino {
-        let _ = colab_command(colab_bin, &state.data_dir)
-            .args(["stop", "-s", session_name])
-            .output();
+        if let Err(e)=crate::lab::close(state,session_name){
+            crate::lab::error(state,&format!("{text} / {e}"));
+            crate::lab::phase(state,"unknown");return
+        }
     }
-    fail_task(state, &format!("boot-{session_name}"), failed_step, err);
-    let mut g = state.inner.lock().expect("state");
-    g.state = ServerState::Error;
-    g.active_sessions = if created_by_koino { 0 } else { g.detected_sessions.len() as u32 };
-    g.gpu_active = None;
-    g.cost_status = "0.00".to_string();
-    g.session_name = None;
-    g.last_error = Some(err.to_string());
-    drop(g);
-    if created_by_koino {
-        state.push_log(&format!("Boot failed ({err}) — released session {session_name} back to 0.00 u/h."));
-    } else {
-        state.push_log(&format!(
-            "Boot failed ({err}) — left existing user notebook {session_name} untouched."
-        ));
-    }
+    crate::lab::error(state,&text)
 }
 
 fn sync_and_register_untracked_session(
@@ -720,7 +709,7 @@ pub fn attach_existing_colab_session(state: &Arc<SharedState>, target: &str) -> 
     let Some(colab) = find_binary("colab") else {
         return Err("google-colab-cli is not installed yet.".to_string());
     };
-    let sessions = refresh_detected_sessions(state);
+    let sessions = crate::lab::sessions(state)?;
     if sessions.is_empty() {
         return Err("No active Google Colab notebooks detected on your account.".to_string());
     }
@@ -792,126 +781,30 @@ pub fn attach_existing_colab_session(state: &Arc<SharedState>, target: &str) -> 
     ))
 }
 
-pub fn stop_colab_session(state: &Arc<SharedState>, target: &str) -> Result<String, String> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
-        return Err("Session name or endpoint (or 'all') is required.".to_string());
-    }
-    let Some(colab) = find_binary("colab") else {
-        return Err("google-colab-cli is not installed yet.".to_string());
-    };
-    let active_sess = state.inner.lock().expect("state").session_name.clone();
-
-    if trimmed.eq_ignore_ascii_case("all") {
-        if let Some(pid) = state.tunnel_child_pid.lock().expect("pid").take() {
-            let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).output();
-        }
-        let detected = refresh_detected_sessions(state);
-        for s in &detected {
-            let _ = colab_command(&colab, &state.data_dir)
-                .args(["stop", "-s", &s.endpoint])
-                .output();
-        }
-        let _ = colab_command(&colab, &state.data_dir)
-            .args(["stop", "--all"])
-            .output();
-        let mut g = state.inner.lock().expect("state");
-        g.state = ServerState::Stopped;
-        g.llm_online = false;
-        g.tts_online = false;
-        g.active_sessions = 0;
-        g.gpu_active = None;
-        g.cost_status = "0.00".to_string();
-        g.session_name = None;
-        g.started_at = None;
-        g.detected_sessions.clear();
-        drop(g);
-        inspect_prerequisites(state, true);
-        state.push_log("Released all active Google Colab sessions (0.00 u/h).");
-        return Ok(state.to_status_json());
-    }
-
-    let matching_tracked = state
-        .inner
-        .lock()
-        .expect("state")
-        .detected_sessions
-        .iter()
-        .find(|s| s.endpoint == trimmed || s.name == trimmed)
-        .cloned();
-    if active_sess.as_deref() == Some(trimmed)
-        || matching_tracked
-            .as_ref()
-            .is_some_and(|s| active_sess.as_deref() == Some(s.name.as_str()))
-    {
-        stop_runtime(Arc::clone(state));
-        inspect_prerequisites(state, true);
-        return Ok(state.to_status_json());
-    }
-
-    let out = colab_command(&colab, &state.data_dir)
-        .args(["stop", "-s", trimmed])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Failed stopping Colab session '{trimmed}'")
-        } else {
-            err
-        });
-    }
-    inspect_prerequisites(state, true);
-    state.push_log(&format!("Released Colab session '{trimmed}'."));
-    Ok(state.to_status_json())
+pub fn stop_colab_session(state:&Arc<SharedState>,target:&str)->Result<String,String>{
+    let l=state.lab.lease.lock().unwrap().clone().ok_or("No managed GPU")?;
+    if !l.owned||!(target==l.name||target==l.endpoint||target=="all"){return Err("Only a verified KOINO assignment may be released".into())}
+    stop_runtime(state.clone());
+    if state.lab.lease.lock().unwrap().is_some(){return Err("Release not confirmed".into())}
+    Ok(r#"{"ok":true}"#.into())
 }
-
-pub fn start_runtime(state: Arc<SharedState>) {
-    if state.no_colab.load(Ordering::Relaxed) {
-        state.push_log("Offline test mode (--no-colab): skipping remote Colab GPU allocation.");
-        return;
-    }
-    let cfg = state.config.read().expect("config").clone();
-    if cfg.execution_mode == "colab" && find_binary("colab").is_some() {
-        let existing = refresh_detected_sessions(&state);
-        let matching = existing
-            .iter()
-            .find(|s| canonical_gpu_for_hardware(&s.gpu).is_some_and(|g| g.eq_ignore_ascii_case(&cfg.gpu_type)))
-            .or_else(|| existing.iter().find(|s| s.name.starts_with("koino-")));
-        if let Some(sess) = matching.cloned()
-            && let Some(colab) = find_binary("colab")
-        {
-            {
-                let target_name = if sess.tracked {
-                    Ok(sess.name.clone())
-                } else {
-                    let short = sess
-                        .endpoint
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric())
-                        .rev()
-                        .take(6)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>();
-                    let preferred = format!("koino-{}", if short.is_empty() { random_hex_token(3) } else { short });
-                    sync_and_register_untracked_session(&colab, &state.data_dir, &sess.endpoint, &preferred)
-                };
-                if let Ok(resolved_name) = target_name {
-                    state.push_log(&format!(
-                        "Detected existing Colab notebook {} ({}, {}) — reusing automatically.",
-                        resolved_name, sess.gpu, sess.endpoint
-                    ));
-                    start_runtime_with_target(state, Some(resolved_name), false);
-                    return;
-                }
+pub fn start_runtime(state:Arc<SharedState>){
+    if state.no_colab.load(Ordering::Relaxed){return}
+    if state.config.read().unwrap().execution_mode!="mac_local"{
+        crate::lab::phase(&state,"authenticating");
+        let list=match crate::lab::sessions(&state){Ok(v)=>v,Err(e)=>{crate::lab::error(&state,&e);return}};
+        let lease=state.lab.lease.lock().unwrap().clone();
+        if let Some(l)=lease{
+            if list.iter().any(|a|a.endpoint==l.endpoint && a.name==l.name){
+                start_runtime_with_target(state,Some(l.name),false);return
             }
+            if list.iter().any(|a|a.endpoint==l.endpoint){crate::lab::error(&state,"Session identity changed");return}
+            crate::lab::clear(&state);
         }
+        if !list.is_empty(){crate::lab::error(&state,"Select an existing Colab session explicitly");return}
     }
-    start_runtime_with_target(state, None, true);
+    start_runtime_with_target(state,None,true)
 }
-
 fn start_runtime_with_target(
     state: Arc<SharedState>,
     preselected_session: Option<String>,
@@ -921,6 +814,9 @@ fn start_runtime_with_target(
         state.push_log("Offline test mode (--no-colab): skipping remote Colab GPU allocation.");
         return;
     }
+    let Ok(_lock)=state.lab.op.try_lock() else{return};
+    if !crate::lab::allowed(&state,false){crate::lab::error(&state,"Budget exhausted");return}
+    state.lab.cancel.store(false,Ordering::SeqCst);
     let cfg = state.config.read().expect("config").clone();
     if cfg.execution_mode == "mac_local" {
         match crate::models_hub::start_ollama_service(&state) {
@@ -949,6 +845,7 @@ fn start_runtime_with_target(
             return;
         }
         g.state = ServerState::Starting;
+        crate::lab::phase(&state,"allocating");
         g.last_error = None;
     }
 
@@ -960,6 +857,7 @@ fn start_runtime_with_target(
     };
 
     let session_name = preselected_session.clone().unwrap_or_else(|| format!("koino-{}", random_hex_token(3)));
+    if !session_name.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c)) {crate::lab::error(&state,"Invalid session name");return}
     let is_reused = preselected_session.is_some();
     let session_key = random_hex_token(24);
     let boot_task_id = format!("boot-{session_name}");
@@ -1012,7 +910,7 @@ fn start_runtime_with_target(
             new_args.push("--high-mem".to_string());
         }
 
-        match colab_command(&colab, &state.data_dir).args(&new_args).output() {
+        match crate::lab::run(colab_command(&colab,&state.data_dir).args(&new_args),240) {
             Ok(o) if o.status.success() => update_step(&state, &boot_task_id, "alloc", "done", "Allocated"),
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -1042,6 +940,8 @@ fn start_runtime_with_target(
         }
     }
 
+    if let Err(e)=crate::lab::record(&state,&session_name,created_by_koino){crate::lab::error(&state,&e);crate::lab::phase(&state,"unknown");return}
+    crate::lab::phase(&state,"downloading");
     update_step(&state, &boot_task_id, "upload", "active", "Uploading scripts");
     let stage = state.data_dir.join("runtime-upload");
     let _ = fs::create_dir_all(&stage);
@@ -1062,14 +962,10 @@ fn start_runtime_with_target(
         (tts_py.as_path(), "/content/koino_tts_server.py"),
     ];
     for (local, remote) in uploads {
-        let up = colab_command(&colab, &state.data_dir)
-            .args(["upload", "-s", &session_name, local.to_str().unwrap_or(""), remote])
-            .output();
-        if let Ok(o) = up
-            && !o.status.success()
-        {
-            let _ = fs::remove_file(&key_file);
-            let err = format!("Upload failed: {}", String::from_utf8_lossy(&o.stderr).trim());
+        let up=crate::lab::run(colab_command(&colab,&state.data_dir).args(["upload","-s",&session_name,local.to_str().unwrap_or(""),remote]),90);
+        if !matches!(up,Ok(o) if o.status.success()){
+            let _=fs::remove_file(&key_file);
+            let err=format!("Upload failed: {remote}");
             rollback_colab_session_on_failure(&colab, &session_name, &state, "upload", &err, created_by_koino);
             return;
         }
@@ -1124,8 +1020,7 @@ fn start_runtime_with_target(
 
     // Execute launcher strictly via stdin pipe (secrets never written to remote files)
     let mut cmd = colab_command(&colab, &state.data_dir);
-    // --timeout 0: llama-server install/download can stay silent >30s (colab default would kill it)
-    cmd.args(["exec", "--timeout", "0", "-s", &session_name])
+    cmd.args(["exec", "--timeout", "1200", "-s", &session_name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1136,7 +1031,7 @@ fn start_runtime_with_target(
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(launch_script.as_bytes());
     }
-    let exec_out = match child.wait_with_output() {
+    let exec_out = match crate::lab::wait(child,1800,Some(&state.lab.cancel)) {
         Ok(o) => o,
         Err(e) => {
             rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &e.to_string(), created_by_koino);
@@ -1154,10 +1049,15 @@ fn start_runtime_with_target(
     update_step(&state, &boot_task_id, "model", "done", "Model ready");
 
     update_step(&state, &boot_task_id, "tunnel", "active", "Connecting SSH");
+    crate::lab::phase(&state,"connecting");
     if let Err(e) = spawn_ssh_tunnel(&state, &colab, &session_name, cfg.llm_upstream_port, cfg.tts_upstream_port, cfg.enable_tts) {
         rollback_colab_session_on_failure(&colab, &session_name, &state, "tunnel", &e, created_by_koino);
         return;
     }
+    if !healthy(&state){
+        rollback_colab_session_on_failure(&colab,&session_name,&state,"tunnel","Model did not answer health check",created_by_koino);return
+    }
+    crate::lab::phase(&state,"ready");
     update_step(&state, &boot_task_id, "tunnel", "done", "Connected");
 
     let now = unix_now();
@@ -1191,7 +1091,7 @@ fn spawn_ssh_tunnel(
     let (priv_key, pub_key) = ensure_koino_ssh_key(&state.data_dir)?;
     let (pythonpath, keyring_file) = ensure_colab_keyring_env(&state.data_dir);
     let proxy_cmd = format!(
-        "env PYTHON_KEYRING_BACKEND=koino_keyring.PrivateFileKeyring PYTHONPATH=\"{}\" KOINO_KEYRING_FILE=\"{}\" \"{}\" ssh --proxy-mode --force -i \"{}\" -s {}",
+        "env PYTHON_KEYRING_BACKEND=koino_keyring.PrivateFileKeyring PYTHONPATH=\"{}\" KOINO_KEYRING_FILE=\"{}\" \"{}\" ssh --proxy-mode --colab-internal-mode cmd -i \"{}\" -s {}",
         pythonpath,
         keyring_file,
         colab_bin.display(),
@@ -1204,8 +1104,8 @@ fn spawn_ssh_tunnel(
         "-o".to_string(), "IdentitiesOnly=yes".to_string(),
         "-o".to_string(), "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(), "ServerAliveInterval=30".to_string(),
-        "-o".to_string(), "UserKnownHostsFile=/dev/null".to_string(),
-        "-o".to_string(), "StrictHostKeyChecking=no".to_string(),
+        "-o".to_string(), format!("UserKnownHostsFile={}",state.data_dir.join(format!("known-{}",session_name)).display()),
+        "-o".to_string(), "StrictHostKeyChecking=accept-new".to_string(),
         "-o".to_string(), "LogLevel=ERROR".to_string(),
         "-o".to_string(), format!("ProxyCommand={proxy_cmd}"),
         "-L".to_string(), format!("127.0.0.1:{llm_upstream}:127.0.0.1:18080"),
@@ -1235,39 +1135,31 @@ fn spawn_ssh_tunnel(
     Err("SSH tunnel opened but local upstream port did not respond in time.".to_string())
 }
 
-pub fn stop_runtime(state: Arc<SharedState>) {
-    {
-        let mut g = state.inner.lock().expect("state");
-        g.state = ServerState::Stopping;
-    }
-    if let Some(pid) = state.tunnel_child_pid.lock().expect("pid").take() {
-        let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).output();
-    }
-    let session = state.inner.lock().expect("state").session_name.clone();
-    if !state.no_colab.load(Ordering::Relaxed)
-        && let Some(colab) = find_binary("colab")
-    {
-        let mut args = vec!["stop".to_string()];
-        if let Some(s) = session {
-            args.push("-s".to_string());
-            args.push(s);
-        }
-        let _ = colab_command(&colab, &state.data_dir).args(&args).output();
-    }
-    let mut g = state.inner.lock().expect("state");
-    g.state = ServerState::Stopped;
-    g.llm_online = false;
-    g.tts_online = false;
-    g.active_sessions = 0;
-    g.gpu_active = None;
-    g.cost_status = "0.00".to_string();
-    g.session_name = None;
-    g.started_at = None;
-    drop(g);
-    let _ = refresh_detected_sessions(&state);
-    state.push_log("Colab runtime stopped cleanly (0.00 u/h).");
+pub fn healthy(s:&SharedState)->bool{
+    let cfg=s.config.read().unwrap().clone();
+    (0..5).any(|_|{
+        if matches!(crate::models_hub::loopback_http_request(cfg.llm_upstream_port,"GET","/health",None,2500),Ok((200,_))){return true}
+        thread::sleep(Duration::from_millis(400));false
+    })
 }
-
+pub fn stop_runtime(state:Arc<SharedState>){
+    state.lab.cancel.store(true,Ordering::SeqCst);
+    let _lock=state.lab.op.lock().unwrap();
+    let local=state.config.read().unwrap().execution_mode=="mac_local";
+    let lease=state.lab.lease.lock().unwrap().clone();
+    if state.lab.busy(){state.push_log("Requests still active");return}
+    crate::lab::phase(&state,"stopping");
+    state.inner.lock().unwrap().state=ServerState::Stopping;
+    if let Some(pid)=state.tunnel_child_pid.lock().unwrap().take(){let _=Command::new("/bin/kill").args(["-TERM",&pid.to_string()]).status();}
+    let result=if let Some(l)=lease{crate::lab::close(&state,&l.name)}else if local{Ok(true)}else{Err("No assignment proof".into())};
+    let mut g=state.inner.lock().unwrap();g.llm_online=false;g.tts_online=false;g.colab_session_key=None;
+    match result{
+        Ok(b)=>{g.state=ServerState::Stopped;g.session_name=None;g.gpu_active=None;g.started_at=None;
+        g.last_message=Some(if b{"Local route closed. Refresh for current account usage."}else{"Detached. Your notebook remains active."}.into());
+        crate::lab::phase(&state,"offline")},
+        Err(e)=>{g.state=ServerState::Error;g.last_error=Some(e);crate::lab::phase(&state,"unknown")}
+    }
+}
 pub fn set_launchd_autostart(state: &Arc<SharedState>, enabled: bool) -> Result<(), String> {
     let plist_dir = home_dir().join("Library/LaunchAgents");
     let _ = fs::create_dir_all(&plist_dir);
@@ -1319,8 +1211,8 @@ pub fn spawn_background_monitor(state: Arc<SharedState>) {
             let st = state.current_state();
             if st == ServerState::Running && cfg.execution_mode == "colab" {
                 let last_act = state.inner.lock().expect("state").last_activity_at.unwrap_or(unix_now());
-                if unix_now().saturating_sub(last_act) >= cfg.idle_timeout_seconds {
-                    state.push_log("Idle timeout reached — auto-stopping Colab GPU to protect units (0.00 u/h).");
+                if !state.lab.busy() && (unix_now().saturating_sub(last_act) >= cfg.idle_timeout_seconds || (!crate::lab::allowed(&state,false)&&state.lab.policy.lock().unwrap().stop_at_limit)) {
+                    state.push_log("Idle or budget limit reached. Checking remote shutdown.");
                     stop_runtime(Arc::clone(&state));
                 }
             }

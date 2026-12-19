@@ -1,6 +1,5 @@
-use crate::colab_runtime;
 use crate::json_util::parse_json;
-use crate::state::{ServerState, SharedState};
+use crate::state::SharedState;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -133,6 +132,19 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     let _ = client.set_read_timeout(None);
 
     let (intent, endpoint, client_name) = extract_request_meta(&initial_buf);
+    if initial_buf.is_empty() { return; }
+    let authorized = find_header_end(&initial_buf).is_some_and(|end| {
+        String::from_utf8_lossy(&initial_buf[..end]).lines().skip(1).any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("authorization")
+                    && v.trim().strip_prefix("Bearer ") == Some(state.gateway_key.as_str())
+            })
+        })
+    });
+    if !authorized && !(endpoint == "/health" && initial_buf.starts_with(b"GET ")) {
+        let _ = client.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
     let channel = match kind {
         ProxyKind::Llm => "text",
         ProxyKind::Tts => "voice",
@@ -151,6 +163,12 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     };
     let upstream_addr: SocketAddr = ([127, 0, 0, 1], upstream_port).into();
 
+    let _admission=if intent==RequestIntent::Inference{
+        match crate::lab::admit(&state,&client,&client_name){
+            Ok(permit)=>Some(permit),
+            Err(msg)=>{write_503(&mut client,&serde_json::json!({"error":{"message":msg}}).to_string());return}
+        }
+    }else{None};
     let session_key = state.inner.lock().expect("state").colab_session_key.clone();
     let forward_buf = if cfg.execution_mode != "mac_local" {
         if let Some(ref sk) = session_key {
@@ -182,23 +200,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             );
         }
         Err(_) => {
-            if intent == RequestIntent::Inference
-                && cfg.auto_wake
-                && state.current_state() == ServerState::Stopped
-            {
-                state.push_log(&format!(
-                    "{channel} request from {client_name} ({endpoint}) triggered automatic {} startup...",
-                    if cfg.execution_mode == "mac_local" { "Ollama" } else { &cfg.gpu_type }
-                ));
-                let st = Arc::clone(&state);
-                thread::spawn(move || colab_runtime::start_runtime(st));
-                write_503(
-                    &mut client,
-                    r#"{"error":{"message":"KOINO runtime waking up; retry in a moment","type":"server_waking"}}"#,
-                );
-            } else {
-                write_503(&mut client, r#"{"status":"sleeping","gpu_active":false}"#);
-            }
+            write_503(&mut client,r#"{"status":"unavailable"}"#);
         }
     }
 }
@@ -217,10 +219,13 @@ pub(crate) fn rewrite_upstream_auth(raw: &[u8], session_key: &str) -> Vec<u8> {
         if line.to_ascii_lowercase().starts_with("authorization:") {
             lines.push(format!("Authorization: Bearer {session_key}"));
             replaced = true;
+        } else if line.to_ascii_lowercase().starts_with("connection:") {
+            continue;
         } else {
             lines.push(line.to_string());
         }
     }
+    lines.push("Connection: close".to_string());
     if !replaced && !lines.is_empty() {
         lines.push(format!("Authorization: Bearer {session_key}"));
     }
@@ -552,7 +557,7 @@ fn pipe_bidirectional(
     if let Some(mut g) = guard_opt {
         g.complete();
     }
-    let _ = client_w.shutdown(Shutdown::Write);
+    let _ = client_w.shutdown(Shutdown::Both);
     let _ = t.join();
     if track_inference {
         state.touch_activity();

@@ -247,6 +247,8 @@ pub struct SharedState {
     pub data_dir: PathBuf,
     pub telemetry_path: PathBuf,
     pub gateway_key: String,
+    pub admin_key:String,
+    pub lab:crate::lab::Lab,
     pub no_colab: AtomicBool,
     pub tunnel_child_pid: Mutex<Option<u32>>,
     pub lock_file: Mutex<Option<File>>,
@@ -260,6 +262,7 @@ impl SharedState {
         Arc::new(Self {
             config: RwLock::new(config),
             config_path,
+            admin_key:crate::lab::admin(&data_dir), lab:crate::lab::Lab::new(&data_dir),
             data_dir,
             telemetry_path,
             gateway_key,

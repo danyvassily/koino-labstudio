@@ -1225,6 +1225,12 @@ pub fn loopback_http_request(
     body: Option<&str>,
     timeout_ms: u64,
 ) -> Result<(u16, String), String> {
+    loopback_request_auth(port, method, path, body, timeout_ms, None)
+}
+
+pub fn loopback_request_auth(port: u16, method: &str, path: &str, body: Option<&str>, timeout_ms: u64,
+                             key: Option<&str>) -> Result<(u16, String), String> {
+    let auth = key.map(|s|format!("Authorization: Bearer {s}\r\n")).unwrap_or_default();
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(2000)))
         .map_err(|e| format!("Connection to 127.0.0.1:{port} failed: {e}"))?;
@@ -1232,12 +1238,12 @@ pub fn loopback_http_request(
     let _ = stream.set_write_timeout(Some(Duration::from_millis(2000)));
     let req = if let Some(b) = body {
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             b.len(),
             b
         )
     } else {
-        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}Connection: close\r\n\r\n")
     };
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = String::new();

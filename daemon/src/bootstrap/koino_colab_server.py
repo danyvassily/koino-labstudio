@@ -306,7 +306,7 @@ def start_servers():
 
     for _ in range(210):
         if proc.poll() is not None:
-            break
+            raise RuntimeError("Model exited before health check")
         try:
             with urllib.request.urlopen("http://127.0.0.1:18080/health", timeout=3) as r:
                 if json.load(r).get("status") == "ok":

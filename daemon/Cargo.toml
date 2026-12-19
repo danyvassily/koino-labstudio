@@ -4,3 +4,7 @@ version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Open-source local Rust control daemon and OpenAI gateway for KOINO labstudio on Google Colab"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

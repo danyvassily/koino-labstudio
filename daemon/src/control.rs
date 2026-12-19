@@ -24,13 +24,14 @@ pub fn spawn_control_server(state: Arc<SharedState>) -> std::io::Result<u16> {
 }
 
 pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>) {
-    let Some((method, target, body)) = read_http_request(&mut stream) else {
+    let Some((method, target, body)) = read_http_request(&mut stream, &state.admin_key) else {
         return;
     };
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
 
     match (method.as_str(), path) {
         ("GET", "/health") => write_json(&mut stream, 200, "OK", "{\"ok\":true}"),
+        ("GET","/lab") => write_json(&mut stream,200,"OK",&crate::lab::snapshot(&state).to_string()),
         ("GET", "/status") => {
             connectors::refresh_connectors(&state);
             write_json(&mut stream, 200, "OK", &state.to_status_json());
@@ -279,7 +280,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with OK.\"}}],\"max_tokens\":16,\"stream\":false}}",
                 escape_json(&cfg.model_alias)
             );
-            match models_hub::loopback_http_request(cfg.llm_listen_port, "POST", "/v1/chat/completions", Some(&payload), 25_000) {
+            match models_hub::loopback_request_auth(cfg.llm_listen_port, "POST", "/v1/chat/completions", Some(&payload), 120_000, Some(&state.gateway_key)) {
                 Ok((code, resp)) if (200..300).contains(&code) => {
                     let latency = started.elapsed().as_millis();
                     let preview = parse_json(&resp)
@@ -428,36 +429,40 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
     }
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
-    let mut buf = [0u8; 32768];
-    let n = stream.read(&mut buf).ok()?;
-    if n == 0 {
-        return None;
-    }
-    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
-    let (head, body_initial) = raw.split_once("\r\n\r\n")?;
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_ascii_uppercase();
-    let target = parts.next()?.to_string();
-
-    let mut content_len = 0usize;
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse::<usize>().unwrap_or(0).min(1_048_576);
+fn read_http_request(stream: &mut TcpStream, secret:&str) -> Option<(String, String, String)> {
+    use std::io::{BufRead, BufReader};
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(8))).ok()?;
+    let mut reader=BufReader::new(stream.take(32768+1_048_576));
+    let mut line=String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts=line.split_whitespace();
+    let method=parts.next()?.to_ascii_uppercase();
+    let target=parts.next()?.to_owned();
+    let mut size=None;
+    let mut total=line.len();
+    let mut auth=false;
+    loop {
+        line.clear();
+        let n=reader.read_line(&mut line).ok()?;
+        total+=n;
+        if n==0 || total>32768 {return None}
+        if line=="\r\n"{break}
+        let (k,v)=line.split_once(':')?;
+        match k.to_ascii_lowercase().as_str(){
+            "content-length" if size.is_none()=>size=Some(v.trim().parse::<usize>().ok()?),
+            "authorization"=>auth=v.trim().strip_prefix("Bearer ")==Some(secret),
+            "content-length"|"transfer-encoding"|"origin"=>return None,
+            _=>()
         }
     }
-    let mut body = body_initial.as_bytes().to_vec();
-    while body.len() < content_len {
-        let mut extra = vec![0u8; (content_len - body.len()).min(8192)];
-        let Ok(m) = stream.read(&mut extra) else { break };
-        if m == 0 { break; }
-        body.extend_from_slice(&extra[..m]);
+    let count=size.unwrap_or(0);
+    if count>1_048_576{return None}
+    let mut bytes=vec![0;count];
+    reader.read_exact(&mut bytes).ok()?;
+    if !auth && !(method=="GET" && target=="/health") {
+        write_json(stream,401,"Unauthorized",r#"{"error":"authorization required"}"#); return None
     }
-    Some((method, target, String::from_utf8_lossy(&body[..body.len().min(content_len.max(body.len()))]).into_owned()))
+    Some((method,target,String::from_utf8(bytes).ok()?))
 }
 
 fn query_param(query: &str, name: &str) -> Option<String> {

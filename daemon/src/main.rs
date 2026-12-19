@@ -1,5 +1,6 @@
 mod colab_runtime;
 mod config;
+mod lab;
 mod connectors;
 mod control;
 mod json_util;
@@ -27,6 +28,7 @@ const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 
 fn main() {
+    unsafe { unsafe extern "C" { fn umask(mask:u16)->u16; } umask(0o077); }
     let cli_args: Vec<String> = env::args().skip(1).collect();
     if let Some(code) = mcp_cli::try_run_cli(&cli_args) {
         std::process::exit(code);
@@ -89,6 +91,7 @@ fn main() {
         cfg.control_port
     ));
 
+    crate::lab::recover(&state);
     let _llm = proxy::spawn_proxy_listener(Arc::clone(&state), ProxyKind::Llm).expect("LLM proxy port");
     let _tts = proxy::spawn_proxy_listener(Arc::clone(&state), ProxyKind::Tts).expect("TTS proxy port");
     let _ctrl = control::spawn_control_server(Arc::clone(&state)).expect("Control HTTP port");
@@ -242,11 +245,11 @@ mod tests {
     #[test]
     fn classify_http_request_never_wakes_on_health_probes() {
         assert_eq!(
-            proxy::classify_http_request(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            proxy::classify_http_request(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\n\r\n"),
             proxy::RequestIntent::HealthOrDiscovery
         );
         assert_eq!(
-            proxy::classify_http_request(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            proxy::classify_http_request(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\n\r\n"),
             proxy::RequestIntent::HealthOrDiscovery
         );
         assert_eq!(
@@ -323,7 +326,7 @@ mod tests {
 
         let mut c1 = TcpStream::connect(("127.0.0.1", llm_port)).unwrap();
         let b1 = r#"{"model":"koino-llm","stream":true}"#;
-        c1.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: hermes-agent/1.0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b1.len(), b1).as_bytes()).unwrap();
+        c1.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer sk-koino-testkey123456\r\nUser-Agent: hermes-agent/1.0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b1.len(), b1).as_bytes()).unwrap();
         let mut r1 = String::new();
         c1.read_to_string(&mut r1).unwrap();
         assert!(r1.contains("[DONE]"));
@@ -331,7 +334,7 @@ mod tests {
         thread::sleep(Duration::from_millis(40));
         let mut c2 = TcpStream::connect(("127.0.0.1", llm_port)).unwrap();
         let b2 = r#"{"model":"koino-llm","stream":false}"#;
-        c2.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b2.len(), b2).as_bytes()).unwrap();
+        c2.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer sk-koino-testkey123456\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b2.len(), b2).as_bytes()).unwrap();
         let mut r2 = String::new();
         c2.read_to_string(&mut r2).unwrap();
         assert!(r2.contains("\"completion_tokens\":4"));
@@ -347,7 +350,7 @@ mod tests {
         let ctrl_port = control::spawn_control_server(Arc::clone(&st)).unwrap();
         let mut sc = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
         let sb = r#"{"confirmed":false}"#;
-        sc.write_all(format!("POST /runtime/start HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", sb.len(), sb).as_bytes()).unwrap();
+        sc.write_all(format!("POST /runtime/start HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", sb.len(), sb).as_bytes()).unwrap();
         let mut sr = String::new();
         sc.read_to_string(&mut sr).unwrap();
         assert!(sr.contains("400 Bad Request"));
@@ -362,14 +365,14 @@ mod tests {
 
         let mut c_bad = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
         let body_bad = r#"{"remote_mcp_url":"http://insecure.example.com/mcp"}"#;
-        c_bad.write_all(format!("POST /config HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body_bad.len(), body_bad).as_bytes()).unwrap();
+        c_bad.write_all(format!("POST /config HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body_bad.len(), body_bad).as_bytes()).unwrap();
         let mut resp_bad = String::new();
         c_bad.read_to_string(&mut resp_bad).unwrap();
         assert!(resp_bad.contains("400 Bad Request"));
 
         let t0 = std::time::Instant::now();
         let mut c_st = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
-        c_st.write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        c_st.write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\nConnection: close\r\n\r\n").unwrap();
         let mut resp_st = String::new();
         c_st.read_to_string(&mut resp_st).unwrap();
         assert!(resp_st.contains("200 OK"));
@@ -427,14 +430,14 @@ mod tests {
 
         let mut c1 = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
         let b1 = r#"{"value":"hf_dummy_ep_999"}"#;
-        c1.write_all(format!("POST /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b1.len(), b1).as_bytes()).unwrap();
+        c1.write_all(format!("POST /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b1.len(), b1).as_bytes()).unwrap();
         let mut r1 = String::new();
         c1.read_to_string(&mut r1).unwrap();
         assert!(r1.contains("200 OK"));
         assert!(r1.contains("\"hf_token_present\":true"));
 
         let mut c2 = TcpStream::connect(("127.0.0.1", ctrl_port)).unwrap();
-        c2.write_all(b"DELETE /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        c2.write_all(b"DELETE /secrets/hf-token HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture-admin\r\nConnection: close\r\n\r\n").unwrap();
         let mut r2 = String::new();
         c2.read_to_string(&mut r2).unwrap();
         assert!(r2.contains("\"hf_token_present\":false"));

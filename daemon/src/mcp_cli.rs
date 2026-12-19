@@ -1,6 +1,6 @@
 use crate::config::{AppConfig, default_config_path, escape_json, home_dir};
 use crate::json_util::{JsonValue, parse_json};
-use crate::models_hub::{loopback_http_request, percent_encode};
+use crate::models_hub::{loopback_request_auth, percent_encode};
 use crate::state::{DAEMON_VERSION, sanitize_text};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -207,7 +207,11 @@ fn mcp_tools_list_json() -> String {
 }
 
 fn call_daemon_api(port: u16, method: &str, path: &str, body: Option<&str>, timeout_ms: u64) -> (bool, String) {
-    match loopback_http_request(port, method, path, body, timeout_ms) {
+    #[cfg(not(test))]
+    let key=fs::read_to_string(crate::config::data_dir().join("admin.key")).unwrap_or_default();
+    #[cfg(test)]
+    let key="fixture-admin".to_string();
+    match loopback_request_auth(port, method, path, body, timeout_ms, Some(key.trim())) {
         Ok((code, resp)) => ((200..300).contains(&code), resp),
         Err(e) => (
             false,

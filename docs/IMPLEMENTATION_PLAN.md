@@ -17,3 +17,7 @@ Tous les changements sont isolés sur feature/koino-performance-engine. La branc
 13. Exposer les commandes et les outils MCP, vérifier l'ensemble, signer le paquet et produire l'image disque.
 
 Les tests hors ligne précèdent les essais matériels. Ne jamais fermer une session sans justificatif local ni présenter un refus de connexion comme une libération. Les essais supplémentaires sont plafonnés par l'autorisation de l'opérateur, indépendante des exemples de ce dépôt.
+
+### 01 · guard gateway and control routes, queue wakeups and verify session ownership
+
+Authentification distincte sur les deux API, fichier de session privé et vérification de la liste distante avant et après arrêt. Le premier contact SSH utilise accept-new et une empreinte par session. Le réveil exige une autorisation et un budget. Vérification initiale des 21 tests Rust réussie.

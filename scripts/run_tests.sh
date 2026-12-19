@@ -75,10 +75,10 @@ fi
 KOINO_DATA_DIR="$SMOKE_DIR" "$DAEMON_BIN" --no-colab --control-port 18689 > "$SMOKE_DIR/daemon.log" 2>&1 &
 DAEMON_PID=$!
 
-python3 - <<'PY'
+KOINO_DATA_DIR="$SMOKE_DIR" python3 - <<'PY'
 import json, time, urllib.error, urllib.request
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-for _ in range(30):
+for _ in range(150):
     try:
         with opener.open("http://127.0.0.1:18689/health", timeout=1) as r:
             if r.status == 200:
@@ -89,6 +89,8 @@ else:
     raise SystemExit("SMOKE_DAEMON_UNREACHABLE")
 
 t0 = time.monotonic()
+import os,pathlib
+opener.addheaders = [("Authorization","Bearer "+(pathlib.Path(os.environ["KOINO_DATA_DIR"])/"admin.key").read_text().strip())]
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
@@ -130,7 +132,7 @@ with opener.open(req_vram, timeout=2) as r:
     print(f"SMOKE_VRAM_OK ({vf['status']}, {vf['estimated_vram_gb']} GB)")
 PY
 
-python3 - "$DAEMON_BIN" <<'PY'
+KOINO_DATA_DIR="$SMOKE_DIR" python3 - "$DAEMON_BIN" <<'PY'
 import json, subprocess, sys
 bin_path = sys.argv[1]
 

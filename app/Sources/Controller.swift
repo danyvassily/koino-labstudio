@@ -87,6 +87,15 @@ final class StudioController {
         }
     }
 
+    func signed(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        let root = ProcessInfo.processInfo.environment["KOINO_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/KOINO labstudio")
+        if let key = try? String(contentsOf: root.appendingPathComponent("admin.key"), encoding: .utf8) {
+            request.setValue("Bearer " + key.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     func launchDaemonIfNeeded() {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/koino-labstudio-daemon")
         let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/koino-labstudio-daemon")
@@ -126,7 +135,7 @@ final class StudioController {
     func refresh() async {
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/status") else { return }
         do {
-            let (data, resp) = try await session.data(from: url)
+            let (data, resp) = try await session.data(for: signed(url))
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 let decoded = try JSONDecoder().decode(StudioStatus.self, from: data)
                 self.status = decoded
@@ -146,7 +155,7 @@ final class StudioController {
     @discardableResult
     private func postJSON(_ path: String, payload: [String: Any] = [:]) async -> Bool {
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)\(path)") else { return false }
-        var req = URLRequest(url: url)
+        var req = signed(url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
@@ -195,7 +204,7 @@ final class StudioController {
 
     func openColabNotebook() async {
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/runtime/open-notebook") else { return }
-        var req = URLRequest(url: url)
+        var req = signed(url)
         req.httpMethod = "POST"
         req.httpBody = Data("{}".utf8)
         do {
@@ -249,7 +258,7 @@ final class StudioController {
         isTestingModel = true
         defer { isTestingModel = false }
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/runtime/test-inference") else { return }
-        var req = URLRequest(url: url)
+        var req = signed(url)
         req.httpMethod = "POST"
         req.httpBody = Data("{}".utf8)
         req.timeoutInterval = 30
@@ -311,7 +320,7 @@ final class StudioController {
         }
         guard let url = URL(string: urlStr) else { return }
         do {
-            let (data, _) = try await searchSession.data(from: url)
+            let (data, _) = try await searchSession.data(for: signed(url))
             let decoded = try JSONDecoder().decode(CatalogResponse.self, from: data)
             if append {
                 let existing = Set(catalogItems.map { "\($0.source)::\($0.id.lowercased())" })
@@ -402,7 +411,7 @@ final class StudioController {
         let rEsc = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/models/hf/inspect?repo=\(rEsc)") else { return }
         do {
-            let (data, resp) = try await searchSession.data(from: url)
+            let (data, resp) = try await searchSession.data(for: signed(url))
             guard mySeq == inspectSeq else { return }
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 self.inspectedRepo = try JSONDecoder().decode(HfRepoInspectResponse.self, from: data)
@@ -436,7 +445,7 @@ final class StudioController {
 
     func copyLocalGatewayKey() async {
         guard let url = URL(string: "http://127.0.0.1:\(controlPort)/connectors/reveal-key") else { return }
-        var req = URLRequest(url: url)
+        var req = signed(url)
         req.httpMethod = "POST"
         req.httpBody = Data("{}".utf8)
         if let (data, _) = try? await session.data(for: req),

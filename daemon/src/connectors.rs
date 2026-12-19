@@ -198,35 +198,28 @@ pub fn apply_hermes_connector(cfg: &AppConfig, gateway_key: &str) -> Result<Path
     let dir = home_dir().join(".hermes");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let cfg_file = dir.join("config.yaml");
-    let existing = fs::read_to_string(&cfg_file).unwrap_or_default();
+    let existing = if cfg_file.exists(){fs::read_to_string(&cfg_file).map_err(|e|e.to_string())?}else{String::new()};
+    if cfg.model_alias.contains(['\n','\r']) || gateway_key.contains(['\n','\r']){return Err("Invalid YAML value".into())}
+    if existing.contains("  koino-colab:") && !existing.contains("# KOINO managed begin") {return Err("Existing unmanaged provider. Review manually before replacing.".into())}
     if cfg_file.exists() {
         let bak = dir.join("config.yaml.koino.bak");
-        let _ = fs::copy(&cfg_file, bak);
+        crate::lab::save(&bak,existing.as_bytes()).map_err(|e|e.to_string())?;
     }
 
     let updated = merge_hermes_yaml(&existing, cfg, gateway_key);
-    fs::write(&cfg_file, updated).map_err(|e| e.to_string())?;
+    crate::lab::save(&cfg_file,updated.as_bytes()).map_err(|e| e.to_string())?;
     Ok(cfg_file)
 }
 
 pub fn merge_hermes_yaml(existing: &str, cfg: &AppConfig, gateway_key: &str) -> String {
     let base_url = format!("http://127.0.0.1:{}/v1", cfg.llm_listen_port);
-    if existing.trim().is_empty() {
-        return format!(
-            "model:\n  default: {}\n  provider: koino-colab\n  base_url: {base_url}\n  api_key: {gateway_key}\ncustom_providers:\n  - name: koino-colab\n    base_url: {base_url}\n    api_key: {gateway_key}\n",
-            cfg.model_alias
-        );
-    }
-    let marker = "# --- KOINO labstudio managed provider ---";
-    let base = if let Some(idx) = existing.find(marker) {
-        existing[..idx].trim_end().to_string()
-    } else {
-        existing.trim_end().to_string()
-    };
-    format!(
-        "{base}\n\n{marker}\n# Default Base URL: {base_url} | Model: {}\n# Local Key: {gateway_key}\n",
-        cfg.model_alias
-    )
+    let quoted=serde_json::to_string(&cfg.model_alias).unwrap();
+    let secret=serde_json::to_string(gateway_key).unwrap();
+    let block=format!("  # KOINO managed begin\n  koino-colab:\n    api: {base_url}\n    api_key: {secret}\n    transport: openai_chat\n    model: {quoted}\n    models:\n      {quoted}:\n        context_length: {}\n  # KOINO managed end\n",cfg.context_length);
+    if let Some((pre,rest))=existing.split_once("  # KOINO managed begin\n") && let Some((_,post))=rest.split_once("  # KOINO managed end\n"){return format!("{pre}{block}{post}")}
+    if let Some(i)=existing.match_indices("providers:\n").find(|(i,_)|*i==0||existing[..*i].ends_with('\n')).map(|(i,_)|i+11){return format!("{}{block}{}",&existing[..i],&existing[i..])}
+    if existing.trim().is_empty(){return format!("model:\n  default: {quoted}\n  provider: koino-colab\nproviders:\n{block}")}
+    format!("{existing}\nproviders:\n{block}")
 }
 
 pub fn apply_claude_mcp_connector() -> Result<String, String> {
