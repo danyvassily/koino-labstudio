@@ -67,7 +67,7 @@ pub fn try_run_cli(args: &[String]) -> Option<i32> {
             | "--help"
             | "-h"
     );
-    if !is_cli {
+    if !is_cli && !LAB_COMMANDS.contains(&first) {
         return None;
     }
 
@@ -149,7 +149,11 @@ pub fn handle_mcp_line(line: &str, control_port: u16) -> Option<String> {
             let params = req.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("");
             let args = params.and_then(|p| p.get("arguments"));
-            let (is_err, text) = execute_mcp_tool(name, args, control_port);
+            let (is_err, text) = if let Some(cmd)=name.strip_prefix("koino_").filter(|c|LAB_COMMANDS.contains(c)){
+                let raw:serde_json::Value=serde_json::from_str(trimmed).ok()?;
+                let (ok,text)=lab_command(cmd,&raw["params"]["arguments"],control_port);
+                (!ok,text)
+            }else{execute_mcp_tool(name, args, control_port)};
             let res = format!(
                 "{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}],\"isError\":{}}}",
                 escape_json(&text),
@@ -187,7 +191,7 @@ fn jsonrpc_err(id_json: &str, code: i32, msg: &str) -> String {
 }
 
 fn mcp_tools_list_json() -> String {
-    concat!(
+    let original=concat!(
         "{\"tools\":[",
         "{\"name\":\"koino_status\",\"description\":\"Inspect KOINO labstudio runtime state, Colab balance, active GPU/model, VRAM fit, recent errors, and telemetry (never exposes raw secrets).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"koino_search_models\",\"description\":\"Search Hugging Face and Ollama models with live Colab compatibility badges and cursor pagination.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"source\":{\"type\":\"string\",\"enum\":[\"all\",\"Hugging Face\",\"Ollama\"]},\"gguf_only\":{\"type\":\"boolean\"},\"sort\":{\"type\":\"string\",\"enum\":[\"trending\",\"downloads\",\"likes\",\"recent\"]},\"limit\":{\"type\":\"integer\"},\"cursor\":{\"type\":\"string\"}}}},",
@@ -202,8 +206,86 @@ fn mcp_tools_list_json() -> String {
         "{\"name\":\"koino_attach_session\",\"description\":\"Attach the KOINO gateway to an EXISTING Google Colab notebook/runtime already running on the user's account (avoids duplicate allocations). target = session name or endpoint from koino_status.detected_sessions; empty picks the best match.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}}}},",
         "{\"name\":\"koino_release_session\",\"description\":\"Release (stop) a specific Google Colab session by name/endpoint, or 'all'. IMPORTANT: confirm with the user first because it terminates the notebook runtime.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}",
         "]}"
-    )
-    .to_string()
+    );
+    use serde_json::{Value,json};
+    let mut list:Value=serde_json::from_str(original).unwrap();
+    for cmd in LAB_COMMANDS {
+        let (description,properties)=match cmd {
+            "benchmark"=>("Read recent measurements. To run on the loaded model, obtain explicit user approval for a unit and time limit, then set confirmed. Never starts a machine.",json!({
+                "confirmed":{"type":"boolean"},"units":{"type":"number","exclusiveMinimum":0},"seconds":{"type":"integer","minimum":10,"maximum":1800},
+                "cancel":{"type":"boolean"},"repeats":{"type":"integer","minimum":1,"maximum":20},
+                "clients":{"type":"array","items":{"enum":[1,2,4,8]}},"contexts":{"type":"array","items":{"type":"integer"}}})),
+            "optimize"|"budget"=>("Read policy or billing. Only submit settings and confirmed after explicit user approval. Does not start a GPU.",json!({"settings":{"type":"object"},"confirmed":{"type":"boolean"}})),
+            "recommend"=>("Recommend an already loaded model. Local only unless the user allows Colab.",json!({"task":{"type":"string"},"context":{"type":"integer"},"privacy":{"enum":["local","colab"]}})),
+            "engines"=>("Read inference capabilities, optionally probe a local service.",json!({"name":{"enum":["mlx","ollama","vllm"]}})),
+            "diagnostics"=>("Report runtime phase, lease, request queue and context.",json!({})),
+            "gpu"=>("Read assigned GPU and memory samples.",json!({})),
+            "cache"=>("Inspect the last VM cache inventory and transfers.",json!({})),
+            "latency"=>("Read timings and token counts without prompts.",json!({})),
+            "profiles"=>("List tuning profiles and active settings.",json!({})),
+            _=>("Read the performance dashboard.",json!({}))
+        };
+        list["tools"].as_array_mut().unwrap().push(json!({"name":format!("koino_{cmd}"),"description":description,
+            "inputSchema":{"type":"object","properties":properties,"additionalProperties":false}}));
+    }
+    list.to_string()
+}
+
+const LAB_COMMANDS:[&str;11]=["diagnostics","gpu","cache","budget","latency","performance","recommend","profiles","benchmark","optimize","engines"];
+fn lab_command(cmd:&str,args:&serde_json::Value,port:u16)->(bool,String){
+    use serde_json::{Value,json};
+    let get=|path:&str|call_daemon_api(port,"GET",path,None,8000);
+    let post=|path:&str,value:&Value|call_daemon_api(port,"POST",path,Some(&value.to_string()),8000);
+    let arg=|k:&str|percent_encode(args[k].as_str().unwrap_or(""));
+    match cmd {
+        "recommend"=>return get(&format!("/lab/recommend?task={}&context={}&privacy={}",arg("task"),args["context"].as_u64().unwrap_or(0),arg("privacy"))),
+        "engines"=>return get(&format!("/lab/engines?name={}",arg("name"))),
+        "benchmark" if args["cancel"]==true =>return post("/lab/cancel",&json!({})),
+        "benchmark" if args["confirmed"]==true =>return post("/lab/benchmark",args),
+        "benchmark" if !args["units"].is_null()=>return (false,"Explicit confirmation required".into()),
+        "benchmark"=>return get("/lab/benchmark"),
+        "budget"|"optimize" if !args["settings"].is_null()=>{
+            if args["confirmed"]!=true{return (false,"Explicit confirmation required".into())}
+            return post("/lab/policy",&args["settings"])
+        },
+        _=>()
+    }
+    let (ok,text)=get("/lab");
+    if !ok{return(false,text)}
+    let Ok(data)=serde_json::from_str::<Value>(&text) else{return(false,"Invalid daemon response".into())};
+    let result=match cmd {
+        "gpu"=>data["hardware"].clone(),
+        "cache"=>json!({"cache":data["hardware"]["cache"],"progress":data["hardware"]["progress"]}),
+        "budget"=>json!({"cost":data["cost"],"policy":data["policy"]}),
+        "profiles"=>json!({"profiles":["AUTO","ECO","FAST","QUALITY","EXPERT"],"plan":data["hardware"]["plan"],"policy":data["policy"]}),
+        "optimize"=>data["policy"].clone(),
+        "latency"=>data["recent"].clone(),
+        "diagnostics"=>json!({"phase":data["phase"],"owned":data["owned"],"context":data["context"],"active":data["active"],"waiting":data["waiting"]}),
+        _=>data
+    };
+    (true,result.to_string())
+}
+
+fn lab_flags(rest:&[String])->Result<serde_json::Value,String>{
+    let mut value=serde_json::json!({});
+    let mut args=rest.iter();
+    while let Some(flag)=args.next(){
+        match flag.as_str(){
+            "--confirm"=>value["confirmed"]=true.into(),
+            "--cancel"=>value["cancel"]=true.into(),
+            "--json"=>(),
+            "--port"|"--control-port"=>{args.next().ok_or("Missing port")?;},
+            "--task"|"--privacy"|"--name"=>value[&flag[2..]]=args.next().ok_or("Missing option value")?.clone().into(),
+            "--units"|"--seconds"|"--repeats"|"--clients"|"--contexts"|"--context"|"--settings"=>{
+                let raw=args.next().ok_or("Missing JSON argument")?;
+                let item:serde_json::Value=serde_json::from_str(raw).map_err(|_|format!("Invalid JSON after {flag}"))?;
+                if matches!(flag.as_str(),"--clients"|"--contexts")&&!item.is_array(){return Err("Expected JSON array".into())}
+                value[&flag[2..]]=item
+            }
+            _=>return Err(format!("Unknown option {flag}"))
+        }
+    }
+    Ok(value)
 }
 
 fn call_daemon_api(port: u16, method: &str, path: &str, body: Option<&str>, timeout_ms: u64) -> (bool, String) {
@@ -360,6 +442,11 @@ pub fn run_cli_command(args: &[String]) -> (i32, String, String) {
     let sub = args[0].as_str();
     let rest = &args[1..];
 
+    if LAB_COMMANDS.contains(&sub){
+        let flags=match lab_flags(rest){Ok(v)=>v,Err(e)=>return(1,String::new(),e)};
+        let (ok,out)=lab_command(sub,&flags,port);
+        return format_cli_result(ok,&out,true,str::to_string)
+    }
     match sub {
         "install-cli" => match install_koino_cli_symlink() {
             Ok(p) => {
@@ -670,18 +757,23 @@ fn cli_help_text() -> String {
             "Usage:\n",
             "  koino --mcp [--port 18089]              Start stdio JSON-RPC 2.0 MCP server\n",
             "  koino status [--json]                   Show runtime, GPU, model & VRAM status\n",
+            "  koino diagnostics | performance | latency | gpu | cache | profiles | engines\n",
+            "  koino benchmark [--confirm --units 0.1 --seconds 120 --clients '[1]' --contexts '[0]']\n",
+            "  koino benchmark --cancel                Cancel current measurement\n",
+            "  koino optimize | budget [--settings <JSON> --confirm]\n",
+            "  koino recommend [--task tools --privacy local --context 8192]\n",
             "  koino search <query> [--all-formats]    Search Hugging Face & Ollama models\n",
             "  koino inspect <owner/repo>              Inspect GGUF files & shards\n",
             "  koino vram [--gpu T4] [--ctx 32768]     Check VRAM fit\n",
             "  koino configure [--gpu L4] [--repo ...] Update KOINO configuration\n",
             "  koino connect <hermes|claude_code|koino_mcp>\n",
             "  koino start --confirm                   Start runtime (requires --confirm for Colab GPUs)\n",
-            "  koino stop                              Stop Colab runtime (0.00 u/h)\n",
+            "  koino stop                              Request release of the managed runtime\n",
             "  koino test                              Run local inference test\n",
             "  koino notebook                          Open Colab notebook in browser\n",
             "  koino sessions [--json]                 List existing Colab notebooks/runtimes on your account\n",
             "  koino attach [session|endpoint]         Reuse an existing Colab notebook (no new allocation)\n",
-            "  koino release <session|endpoint|all>    Release a Colab session\n",
+            "  koino release <session|endpoint|all>    Release only the verified KOINO allocation\n",
             "  koino install-cli                       Link ~/.local/bin/koino\n",
             "  koino version                           Print version\n"
         ),

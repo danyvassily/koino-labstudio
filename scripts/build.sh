@@ -1,9 +1,14 @@
 #!/bin/zsh
 set -euo pipefail
+export COPYFILE_DISABLE=1
+export MACOSX_DEPLOYMENT_TARGET=14.0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAGING_DIR="$ROOT/dist/staging"
-APP_DIST="$STAGING_DIR/KOINO labstudio.app"
+# File Provider may immediately restore Finder metadata under Documents.
+SIGN_DIR="$(mktemp -d -t koino-sign)"
+trap 'rm -rf "$SIGN_DIR"' EXIT
+APP_DIST="$SIGN_DIR/KOINO labstudio.app"
 MACOS_DIR="$APP_DIST/Contents/MacOS"
 RESOURCES_DIR="$APP_DIST/Contents/Resources"
 
@@ -11,7 +16,6 @@ echo "1/4 Building Rust daemon (koino-labstudio-daemon)..."
 (cd "$ROOT/daemon" && cargo build --release)
 
 echo "2/4 Assembling bundle in $APP_DIST..."
-rm -rf "$APP_DIST"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$STAGING_DIR"
 cp "$ROOT/daemon/target/release/koino-labstudio-daemon" "$MACOS_DIR/koino-labstudio-daemon"
 cp "$ROOT/daemon/target/release/koino-labstudio-daemon" "$STAGING_DIR/koino-labstudio-daemon"
@@ -40,7 +44,12 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$WANTED_ID
   SIGN_ID="$WANTED_ID"
   echo "Using persistent local code-signing identity: $SIGN_ID"
 fi
+xattr -cr "$APP_DIST"
 codesign --force --deep --sign "$SIGN_ID" "$APP_DIST"
 codesign --verify --deep --strict "$APP_DIST"
 
-echo "BUILD_OK -> $APP_DIST"
+DEST="$STAGING_DIR/KOINO labstudio.app"
+if [[ -d "$DEST" ]]; then mv "$DEST" "$SIGN_DIR/previous.app"; fi
+ditto --noextattr "$APP_DIST" "$DEST"
+codesign --verify --deep --strict "$DEST"
+echo "BUILD_OK -> $DEST"

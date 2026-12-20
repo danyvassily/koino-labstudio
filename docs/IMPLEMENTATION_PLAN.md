@@ -65,3 +65,7 @@ Le routage nécessite une politique active et une demande explicite par requête
 ### 12 · add native performance charts, benchmark controls, storage and budgets
 
 Le panneau Lab regroupe les mesures disponibles, le coût, les réglages et l’export JSON ou CSV. Les valeurs absentes restent vides. Les 8 tests Swift et les 26 tests Rust passent. Le démarrage transmet les marqueurs du sous-processus au notebook et vérifie le rapport matériel. Le tunnel utilise le dossier privé et conserve le processus enfant pour une fermeture ciblée.
+
+### 13 · expose performance controls in CLI and MCP and ship the macOS 2.0 build
+
+Onze commandes partagées entre la CLI et MCP. Les modifications de politique exigent une confirmation par ces deux voies. Les tests de bout en bout vérifient 23 outils et les refus des appels non autorisés. Compilation release et signature locale réussies sur Apple Silicon. Le test de voix sur T4 a motivé une vérification audio au démarrage.
