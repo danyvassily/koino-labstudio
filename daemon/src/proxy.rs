@@ -143,10 +143,20 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             })
         })
     });
-    if !authorized && !(endpoint == "/health" && initial_buf.starts_with(b"GET ")) {
+    if !authorized && endpoint == "/health" && initial_buf.starts_with(b"GET ") {
+        // Never forward anonymous traffic or append a private upstream credential.
+        let g=state.inner.lock().unwrap();
+        let ready=match kind {ProxyKind::Llm=>g.llm_online,ProxyKind::Tts=>g.tts_online};
+        drop(g);
+        if ready{let _=client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}");}
+        else {write_503(&mut client,r#"{"status":"offline"}"#)}
+        return;
+    }
+    if !authorized {
         let _ = client.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
+    let _=client.set_write_timeout(Some(Duration::from_secs(60)));
     let channel = match kind {
         ProxyKind::Llm => "text",
         ProxyKind::Tts => "voice",
@@ -183,8 +193,10 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     let forward_buf = if !local {
         if let Some(ref sk) = session_key {
             rewrite_upstream_auth(&initial_buf, sk)
+        } else if state.no_colab.load(std::sync::atomic::Ordering::SeqCst){
+            rewrite_upstream_auth(&initial_buf,"fixture")
         } else {
-            initial_buf
+            write_503(&mut client,r#"{"error":"No authenticated upstream"}"#);return
         }
     } else {
         rewrite_upstream_auth(&initial_buf,"local")
@@ -454,7 +466,7 @@ impl ResponseTokenInspector {
         {
             let has_content = delta.get("content").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
             let has_reasoning = delta.get("reasoning_content").or_else(||delta.get("reasoning")).and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
-            if has_content || has_reasoning {
+            if has_content || has_reasoning || delta.get("tool_calls").and_then(|v|v.as_array()).is_some_and(|v|!v.is_empty()) {
                 let ms=self.stages[0].elapsed().as_millis() as u64;
                 self.first.get_or_insert(ms);
                 if has_content{self.visible.get_or_insert(ms);}

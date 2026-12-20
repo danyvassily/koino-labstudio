@@ -139,11 +139,11 @@ final class StudioController {
         }
         while !Task.isCancelled {
             let intervalMs: Int = if isInferenceActive || status?.state == "starting" || (status?.tasks.contains(where: { $0.status == "running" }) == true) {
-                450
+                900
             } else if status?.state == "running" {
-                1200
-            } else {
                 2000
+            } else {
+                5000
             }
             try? await Task.sleep(for: .milliseconds(intervalMs))
             await refresh()
@@ -158,6 +158,10 @@ final class StudioController {
                 let decoded = try JSONDecoder().decode(StudioStatus.self, from: data)
                 self.status = decoded
                 self.daemonReachable = true
+                if decoded.version.hasPrefix("1.") && Bundle.main.bundleIdentifier == "io.koino.labstudio" {
+                    self.taskError = lang == "fr" ? "Le service V1 est actif. Fermez-le après vos requêtes pour lancer la V2." : "The V1 service is running. Stop it after requests finish to use V2."
+                    return
+                }
                 if !hasAppliedInitialOnboardingCheck {
                     hasAppliedInitialOnboardingCheck = true
                     if !decoded.config.onboardingCompleted {

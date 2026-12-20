@@ -92,6 +92,7 @@ pub fn record(s:&SharedState,name:&str,owned:bool)->Result<(),String>{
     *guard=Some(l);Ok(())
 }
 pub fn clear(s:&SharedState){
+    let _=fs::remove_file(s.data_dir.join("resume.json"));
     *s.lab.lease.lock().unwrap()=None;let _=fs::remove_file(s.data_dir.join("lease.json"));
 }
 pub fn close(s:&SharedState,target:&str)->Result<bool,String>{
@@ -113,9 +114,12 @@ pub fn recover(s:&Arc<SharedState>){
     let lease=s.lab.lease.lock().unwrap().clone();
     if let Some(l)=lease{
         match sessions(s){
-            Ok(list) if list.iter().any(|a|a.endpoint==l.endpoint)=>{
-                phase(s,"reconnecting");let mut g=s.inner.lock().unwrap();g.session_name=Some(l.name);g.started_at=Some(l.since);g.last_message=Some("Reconnect existing session".into());
+            Ok(list) if list.iter().any(|a|a.endpoint==l.endpoint && a.name==l.name)=>{
+                phase(s,"reconnecting");let mut g=s.inner.lock().unwrap();g.session_name=Some(l.name);g.started_at=Some(l.since);g.last_message=Some("Reconnect existing session".into());drop(g);
+                let state=s.clone();
+                thread::spawn(move||cr::reconnect(&state));
             },
+            Ok(list) if list.iter().any(|a|a.endpoint==l.endpoint)=>phase(s,"unknown"),
             Ok(_)=>{clear(s);phase(s,"offline")},
             Err(_)=>phase(s,"unknown")
         }
@@ -126,11 +130,22 @@ pub fn allowed(s:&SharedState,wake:bool)->bool{
     if s.config.read().unwrap().execution_mode=="mac_local"{return true}
     let mut budget=p.clone();
     if s.lab.lease.lock().unwrap().is_none(){budget.session_cu=0.}
-    if crate::cost::cap(&budget,&s.lab.units.lock().unwrap())>=1.{return false}
+    let book=s.lab.units.lock().unwrap().clone();
+    if crate::cost::cap(&budget,&book)>=1.{return false}
+    if wake && book["sample_at"].as_u64().is_none_or(|t|unix_now().saturating_sub(t)>120){return false}
     if wake&&(!p.allow_wake||p.session_cu<=0.){return false}
     let lease=s.lab.lease.lock().unwrap().clone();let g=s.inner.lock().unwrap();
     if let Some(l)=lease{
-        if p.max_minutes>0&&unix_now().saturating_sub(l.since)>=p.max_minutes*60{return false}
+        let elapsed=unix_now().saturating_sub(l.since);
+        if p.max_minutes>0&&elapsed>=p.max_minutes*60{return false}
+        // Account samples can lag. Also bound admission by the last reported burn rate.
+        if let Some(rate)=g.usage_rate.filter(|r| *r>0.) {
+            let estimate=rate*(elapsed+15) as f64/3600.;
+            let current=if book["lease"]==l.name {book["session"].as_f64().unwrap_or_default()}else{0.};
+            if (p.session_cu>0. && estimate>=p.session_cu)
+                || (p.daily_cu>0. && book["day"].as_f64().unwrap_or_default()+estimate-current>=p.daily_cu)
+                || (p.monthly_cu>0. && book["month"].as_f64().unwrap_or_default()+estimate-current>=p.monthly_cu){return false}
+        }
         if p.session_cu>0. && g.balance.is_none_or(|b|l.balance-b>=p.session_cu){return false}
     }
     !wake||g.balance.is_some_and(|b|b>0.)

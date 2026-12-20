@@ -126,6 +126,62 @@ mod tests {
     }
 
     #[test]
+    fn refused_gateway_key_does_not_wake_or_queue(){
+        let (st,_)=isolated_state("bad-key");
+        let port=proxy::spawn_proxy_listener(st.clone(),ProxyKind::Llm).unwrap();
+        let mut c=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        c.write_all(b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        let mut answer=String::new();c.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 401"));assert!(!st.lab.busy());
+        assert_eq!(st.current_state(),state::ServerState::Stopped);
+    }
+
+    #[test]
+    fn restart_preserves_verified_identity_and_foreign_session_cannot_be_released(){
+        let (st,dir)=isolated_state("resume-check");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lease=lab::Lease{name:"own".into(),endpoint:"machine".into(),since:0,balance:10.,owned:true};
+        lab::save(&dir.join("lease.json"),&serde_json::to_vec(&lease).unwrap()).unwrap();
+        let restored=lab::Lab::new(&dir);
+        assert_eq!(restored.lease.lock().unwrap().as_ref().unwrap().endpoint,"machine");
+        *st.lab.lease.lock().unwrap()=Some(lease);
+        assert!(lab::close(&st,"unrelated").is_err());
+        assert!(st.lab.lease.lock().unwrap().is_some());
+        st.lab.lease.lock().unwrap().as_mut().unwrap().owned=false;
+        assert!(!lab::close(&st,"own").unwrap());
+        assert!(!dir.join("lease.json").exists());
+    }
+
+    #[test]
+    fn reject_invalid_budget_and_stale_wake(){
+        let (st,dir)=isolated_state("budgets");
+        std::fs::create_dir_all(dir).unwrap();
+        for bad in [serde_json::json!({"session_cu":-1}),serde_json::json!({"allow_wake":true}),serde_json::json!({"slots":7}),serde_json::json!({"spec_verdict":{}})]{
+            assert!(cost::set_policy(&st,&bad).is_err());
+        }
+        cost::set_policy(&st,&serde_json::json!({"allow_wake":true,"session_cu":0.1})).unwrap();
+        st.inner.lock().unwrap().balance=Some(10.);
+        assert!(!lab::allowed(&st,true));
+        *st.lab.units.lock().unwrap()=serde_json::json!({"sample_at":state::unix_now()});
+        assert!(lab::allowed(&st,true));
+        *st.lab.lease.lock().unwrap()=Some(lab::Lease{name:"lease".into(),endpoint:"machine".into(),owned:true,since:state::unix_now()-60,balance:10.});
+        st.inner.lock().unwrap().usage_rate=Some(10.);
+        assert!(!lab::allowed(&st,false))
+    }
+
+    #[test]
+    fn disconnected_client_leaves_queue_and_active_request_blocks_idle_stop(){
+        let (st,_)=isolated_state("admission");
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let client=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket,_)=listener.accept().unwrap();
+        let permit=lab::admit(&st,&socket,"first",false).unwrap();
+        assert!(st.lab.busy());drop(permit);
+        assert!(!st.lab.busy());drop(client);
+        assert!(lab::admit(&st,&socket,"cancel",false).is_err());assert!(!st.lab.busy());
+    }
+
+    #[test]
     fn vram_fit_calculator_checks_gpu_capacities_accurately() {
         let ok_t4 = presets::evaluate_vram_fit("T4", 5.1, 16384, false);
         assert_eq!(ok_t4.status, "ok");

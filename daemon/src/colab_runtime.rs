@@ -707,6 +707,7 @@ pub fn attach_existing_colab_session(state: &Arc<SharedState>, target: &str) -> 
     let Some(colab) = find_binary("colab") else {
         return Err("google-colab-cli is not installed yet.".to_string());
     };
+    if state.lab.busy()||matches!(state.current_state(),ServerState::Running|ServerState::Starting|ServerState::Stopping){return Err("Runtime busy".into())}
     let sessions = crate::lab::sessions(state)?;
     if sessions.is_empty() {
         return Err("No active Google Colab notebooks detected on your account.".to_string());
@@ -787,7 +788,7 @@ pub fn stop_colab_session(state:&Arc<SharedState>,target:&str)->Result<String,St
     Ok(r#"{"ok":true}"#.into())
 }
 pub fn start_runtime(state:Arc<SharedState>){
-    if state.no_colab.load(Ordering::Relaxed){return}
+    if state.no_colab.load(Ordering::Relaxed)||matches!(state.current_state(),ServerState::Running|ServerState::Starting|ServerState::Stopping){return}
     if state.config.read().unwrap().execution_mode!="mac_local"{
         crate::lab::phase(&state,"authenticating");
         let list=match crate::lab::sessions(&state){Ok(v)=>v,Err(e)=>{crate::lab::error(&state,&e);return}};
@@ -817,11 +818,13 @@ fn start_runtime_with_target(
     state.lab.cancel.store(false,Ordering::SeqCst);
     let cfg = state.config.read().expect("config").clone();
     if cfg.execution_mode == "mac_local" {
+        crate::lab::phase(&state,"loading");
         match crate::models_hub::start_ollama_service(&state) {
             Ok(_) => {
                 let mut g = state.inner.lock().expect("state");
                 g.state = ServerState::Running;
                 g.llm_online = true;
+                crate::lab::phase(&state,"ready");
                 g.gpu_active = Some("Mac Local".to_string());
                 g.cost_status = "0.00 (Local)".to_string();
                 g.started_at = Some(unix_now());
@@ -1069,6 +1072,7 @@ fn start_runtime_with_target(
     if state.lab.hw.lock().unwrap()["after"].is_null(){
         rollback_colab_session_on_failure(&colab,&session_name,&state,"model","No valid bootstrap report",created_by_koino);return
     }
+    let voice_ready=state.lab.hw.lock().unwrap()["voice_ready"]==true;
     let actual=state.lab.hw.lock().unwrap()["after"]["gpu"].as_str().map(str::to_string);
     update_step(&state, &boot_task_id, "model", "done", "Model ready");
 
@@ -1081,7 +1085,15 @@ fn start_runtime_with_target(
     if !healthy(&state){
         rollback_colab_session_on_failure(&colab,&session_name,&state,"tunnel","Model did not answer health check",created_by_koino);return
     }
+    let lease=state.lab.lease.lock().unwrap().clone();
+    if let Some(lease)=lease {
+        let resume=serde_json::json!({"endpoint":lease.endpoint,"key":session_key,"model":cfg.model_alias,"hw":state.lab.hw.lock().unwrap().clone()});
+        if crate::lab::save(&state.data_dir.join("resume.json"),resume.to_string().as_bytes()).is_err(){
+            state.push_log("Automatic tunnel recovery unavailable")
+        }
+    }
     crate::lab::phase(&state,"ready");
+    if cfg.enable_tts&&!voice_ready{state.push_log("Audio self-test failed. Text remains available.")}
     update_step(&state, &boot_task_id, "tunnel", "done", "Connected");
 
     let now = unix_now();
@@ -1089,7 +1101,7 @@ fn start_runtime_with_target(
         let mut g = state.inner.lock().expect("state");
         g.state = ServerState::Running;
         g.llm_online = probe_tcp(cfg.llm_upstream_port);
-        g.tts_online = if cfg.enable_tts { probe_tcp(cfg.tts_upstream_port) } else { false };
+        g.tts_online = cfg.enable_tts && voice_ready;
         g.active_sessions = 1;
         g.gpu_active=actual;
         g.started_at = Some(now);
@@ -1186,6 +1198,9 @@ pub fn stop_runtime(state:Arc<SharedState>){
         parse_colab_usage(&String::from_utf8_lossy(&o.stdout),&state);crate::cost::sample(&state)
     }
     let result=if let Some(l)=lease{crate::lab::close(&state,&l.name)}else if local{Ok(true)}else{Err("No assignment proof".into())};
+    if result.is_ok() && !local && let Some(bin)=find_binary("colab") && let Ok(o)=crate::lab::run(colab_command(&bin,&state.data_dir).arg("usage"),15) && o.status.success(){
+        parse_colab_usage(&String::from_utf8_lossy(&o.stdout),&state);crate::cost::sample(&state)
+    }
     let mut g=state.inner.lock().unwrap();g.llm_online=false;g.tts_online=false;g.colab_session_key=None;
     match result{
         Ok(b)=>{g.state=ServerState::Stopped;g.session_name=None;g.gpu_active=None;g.started_at=None;
@@ -1235,6 +1250,56 @@ pub fn set_launchd_autostart(state: &Arc<SharedState>, enabled: bool) -> Result<
     Ok(())
 }
 
+// No allocation, bootstrap or request replay on tunnel recovery.
+pub fn reconnect(s:&Arc<SharedState>){
+    let Ok(_lock)=s.lab.op.try_lock() else{return};
+    let Some(lease)=s.lab.lease.lock().unwrap().clone() else{return};
+    let cfg=s.config.read().unwrap().clone();
+    if cfg.execution_mode=="mac_local" || s.lab.busy() {return}
+    let recover=||->Result<(),String>{
+        if !crate::lab::allowed(s,false){return Err("GPU limit reached".into())}
+        let data=fs::read(s.data_dir.join("resume.json")).map_err(|_|"No local resume record")?;
+        let resume:serde_json::Value=serde_json::from_slice(&data).map_err(|_|"Invalid resume record")?;
+        if resume["endpoint"]!=lease.endpoint||resume["model"]!=cfg.model_alias{return Err("Resume identity mismatch".into())}
+        let key=resume["key"].as_str().filter(|k|k.len()==48&&k.bytes().all(|c|c.is_ascii_hexdigit())).ok_or("Missing session key")?;
+        if !crate::lab::sessions(s)?.iter().any(|v|v.endpoint==lease.endpoint&&v.name==lease.name){return Err("Colab assignment no longer matches".into())}
+        let bin=find_binary("colab").ok_or("Colab unavailable")?;
+        crate::lab::phase(s,"reconnecting");
+        s.inner.lock().unwrap().state=ServerState::Starting;
+        end_tunnel(s);
+        spawn_ssh_tunnel(s,&bin,&lease.name,cfg.llm_upstream_port,cfg.tts_upstream_port,cfg.enable_tts)?;
+        let info=crate::models_hub::loopback_request_auth(cfg.llm_upstream_port,"GET","/v1/models",None,6000,Some(key))?;
+        let models:serde_json::Value=serde_json::from_str(&info.1).unwrap_or_default();
+        if info.0!=200 || !models["data"].as_array().is_some_and(|xs|xs.iter().any(|x|x["id"]==cfg.model_alias)){
+            return Err("Cannot verify remote model".into())
+        }
+        let audio=cfg.enable_tts && matches!(crate::models_hub::loopback_http_request(cfg.tts_upstream_port,"GET","/health",None,3000),Ok((200,_)));
+        *s.lab.hw.lock().unwrap()=resume["hw"].clone();
+        let mut g=s.inner.lock().unwrap();
+        g.colab_session_key=Some(key.to_owned());g.state=ServerState::Running;g.llm_online=true;
+        g.tts_online=audio;g.gpu_active=resume["hw"]["after"]["gpu"].as_str().map(str::to_string);
+        g.last_activity_at.get_or_insert(unix_now());g.last_error=None;drop(g);
+        crate::lab::phase(s,"ready");Ok(())
+    };
+    if let Err(e)=recover(){
+        end_tunnel(s);crate::lab::error(s,&e);crate::lab::phase(s,"unknown");
+        let mut g=s.inner.lock().unwrap();g.llm_online=false;g.tts_online=false;g.colab_session_key=None;
+    }
+}
+
+fn sample_hardware(s:&Arc<SharedState>){
+    let Some(lease)=s.lab.lease.lock().unwrap().clone() else{return};
+    let Some(bin)=find_binary("colab") else{return};
+    let dst=s.data_dir.join("sample.json");
+    let Ok(result)=crate::lab::run(colab_command(&bin,&s.data_dir).args(["download","-s",&lease.name,"/content/koino-labstudio/sample.json"]).arg(&dst),10) else{return};
+    if !result.status.success(){return}
+    if let Ok(bytes)=fs::read(dst) && bytes.len()<4096 && let Ok(v)=serde_json::from_slice::<serde_json::Value>(&bytes)
+        && v["sample_at"].as_u64().is_some_and(|t|t.abs_diff(unix_now())<60)
+        && s.lab.lease.lock().unwrap().as_ref().is_some_and(|current|current.endpoint==lease.endpoint){
+        let mut hw=s.lab.hw.lock().unwrap();
+        if v["gpu"]==hw["after"]["gpu"]{hw["live"]=v}
+    }
+}
 pub fn spawn_background_monitor(state: Arc<SharedState>) {
     thread::spawn(move || {
         let mut tick: u64 = 0;
@@ -1250,9 +1315,19 @@ pub fn spawn_background_monitor(state: Arc<SharedState>) {
                     stop_runtime(Arc::clone(&state));
                 }
             }
+            if st==ServerState::Running && state.current_state()==ServerState::Running && cfg.execution_mode=="colab"
+                && !state.lab.busy() && state.tunnel_child.lock().unwrap().as_mut().is_some_and(|p|matches!(p.try_wait(),Ok(Some(_)))) {
+                reconnect(&state)
+            }
+            if matches!(st,ServerState::Stopped|ServerState::Error) && state.lab.lease.lock().unwrap().as_ref().is_some_and(|l|l.owned)
+                && !state.lab.busy() && state.lab.policy.lock().unwrap().stop_at_limit && !crate::lab::allowed(&state,false){
+                stop_runtime(state.clone());
+            }
+            if tick%2==0 && state.current_state()==ServerState::Running && cfg.execution_mode=="colab"{sample_hardware(&state)}
             if st==ServerState::Starting && !crate::lab::allowed(&state,false) && state.lab.policy.lock().unwrap().stop_at_limit{state.lab.cancel.store(true,Ordering::SeqCst);}
             if st == ServerState::Running || st==ServerState::Starting || tick % 3 == 0 {
-                let live=st==ServerState::Running||st==ServerState::Starting||state.lab.lease.lock().unwrap().is_some();inspect_prerequisites(&state, live);
+                let live=st==ServerState::Running||st==ServerState::Starting||state.lab.lease.lock().unwrap().is_some()||state.lab.policy.lock().unwrap().allow_wake;
+                inspect_prerequisites(&state, live);
             }
         }
     });

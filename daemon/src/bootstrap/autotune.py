@@ -100,6 +100,10 @@ def inspect(paths):
     val=maxval(get('attention.value_length',key))
     attn={int(m[1]) for name,*_ in rows if (m:=re.search(r'blk\.(\d+)\.attn_(k|qkv)\.',name))}
     hybrid=bool(get('ssm.state_size') or any('ssm_' in n for n,*_ in rows))
+    if hybrid:
+        # Gated delta blocks also contain attn_qkv and have no full attention KV.
+        recurrent={int(m[1]) for name,*_ in rows if (m:=re.search(r'blk\.(\d+)\.ssm_',name))}
+        attn-=recurrent
     experts=get('expert_count')
     ngrams=[(n,b) for n,_,_,b in rows if re.search(r'(^|\.)per_layer_token_embd(\.|$)',n)]
     heads=(sum(kv[i] for i in attn if i<len(kv)) if isinstance(kv,list) and attn else

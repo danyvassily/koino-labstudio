@@ -96,6 +96,16 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"Remote MCP URL must use https://\"}");
                 return;
             }
+            let runtime_change=["execution_mode","gpu_type","high_mem","context_length","model_preset_id","model_source","model_repo","model_file","model_alias","model_vram_gb","enable_tts","use_drive_cache","tts_model"].iter().any(|key|val.get(key).is_some());
+            let _guard=if runtime_change{
+                let Ok(lock)=state.lab.op.try_lock() else{
+                    write_json(&mut stream,409,"Conflict",r#"{"error":"Runtime transition in progress"}"#);return
+                };
+                if state.lab.busy()||matches!(state.current_state(),crate::state::ServerState::Running|crate::state::ServerState::Starting|crate::state::ServerState::Stopping){
+                    write_json(&mut stream,409,"Conflict",r#"{"error":"Stop the active model before changing hardware, voice or weights"}"#);return
+                }
+                Some(lock)
+            }else{None};
             let updated = {
                 let mut cfg = state.config.write().expect("config");
                 if let Some(s) = val.get("language").and_then(|v| v.as_str())
@@ -223,6 +233,9 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");
         }
         ("POST", "/runtime/stop") => {
+            if state.lab.active.load(std::sync::atomic::Ordering::SeqCst)>0||state.lab.benching.load(std::sync::atomic::Ordering::SeqCst){
+                write_json(&mut stream,409,"Conflict",r#"{"error":"Wait for generation or cancel the benchmark first"}"#);return
+            }
             let st = Arc::clone(&state);
             thread::spawn(move || colab_runtime::stop_runtime(st));
             write_json(&mut stream, 202, "Accepted", "{\"ok\":true}");

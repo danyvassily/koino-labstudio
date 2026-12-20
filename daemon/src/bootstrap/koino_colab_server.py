@@ -63,7 +63,7 @@ def _request_with_optional_hf_auth(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": "koino-labstudio/1.0"})
     hf_tok = os.environ.get("HF_TOKEN", "").strip()
     if hf_tok and urllib.parse.urlparse(url).hostname=="huggingface.co":
-        req.add_header("Authorization", f"Bearer {hf_tok}")
+        req.add_unredirected_header("Authorization", f"Bearer {hf_tok}")
     return req
 
 
@@ -252,6 +252,8 @@ def start_servers():
     (BASE_DIR / "model-path").write_text(str(model_path))
 
     _halt_pidfile("llm.pid", "llama-server")
+    _halt_pidfile("tts.pid", "koino_tts_server.py")
+    env.pop("HF_TOKEN", None)
     if SESSION_KEY_FILE.exists():
         SESSION_KEY_FILE.chmod(0o600)
 
@@ -304,11 +306,13 @@ def start_servers():
         raise RuntimeError("llama-server failed to become healthy")
 
     llm_ready=time.monotonic()
+    tts_ready=False
     if ENABLE_TTS:
         _halt_pidfile("tts.pid", "koino_tts_server.py")
         tts_script = Path("/content/koino_tts_server.py")
         if tts_script.exists():
             tts_env = {**os.environ, "KOINO_TTS_MODEL": TTS_MODEL, "KOINO_SESSION_KEY_FILE": str(SESSION_KEY_FILE)}
+            tts_env.pop("HF_TOKEN", None)
             tts_log = BASE_DIR / "tts-server.log"
             with tts_log.open("wb") as tf:
                 tproc = sp.Popen([sys.executable, str(tts_script)], stdout=tf, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=tts_env, start_new_session=True)
@@ -319,6 +323,7 @@ def start_servers():
                 try:
                     with urllib.request.urlopen("http://127.0.0.1:18081/health", timeout=3) as r:
                         if r.status == 200:
+                            tts_ready=True
                             print(f"KOINO_TTS_SERVER_READY {TTS_MODEL}", flush=True)
                             break
                 except OSError:
@@ -327,7 +332,26 @@ def start_servers():
 
 
     after=autotune.hardware(BASE_DIR)
-    report=dict(cache=cache_report,before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
+    # Sample while this specific llama-server process lives, without an extra listening port.
+    sampler = """
+import sys, time, os, json
+from pathlib import Path
+from autotune import hardware
+base=Path(sys.argv[1])
+pid = sys.argv[2]
+peak = 0
+while (base/'llm.pid').read_text() == pid and Path('/proc',pid).exists():
+    h=hardware(base)
+    peak=max(peak,h.get('total_mib',0)-h.get('free_mib',0))
+    h.update(sample_at=int(time.time()),peak_used_mib=peak)
+    tmp=base/('sample-'+pid+'.tmp')
+    tmp.write_text(json.dumps(h))
+    tmp.replace(base/'sample.json')
+    time.sleep(10)
+"""
+    sp.Popen([sys.executable,'-c',sampler,str(BASE_DIR),str(proc.pid)],cwd='/content',
+             env=env,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+    report=dict(voice_ready=tts_ready,cache=cache_report,before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
     print("KOINO_REPORT "+json.dumps(report,separators=(',',':')),flush=True)
 
 

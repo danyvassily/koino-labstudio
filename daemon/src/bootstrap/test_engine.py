@@ -56,3 +56,48 @@ class Cache(unittest.TestCase):
                 self.assertEqual(p.read_bytes(),b'123456')
             with self.assertRaises(InterruptedError):
                 c.fetch('https://example.org/a',p,7,None,c.urllib.request.Request,lambda *x:None,lambda:True)
+
+class Robustness(unittest.TestCase):
+    def test_sweep_memory_and_native_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta=a.inspect([fake(d)])
+            hw=dict(gpu='simulated',free_mib=16000,free_ram_mib=32000)
+            for slots in (1,2,4,8):
+                args,plan=a.plan(meta,hw,2048,False,dict(slots=slots),'--cont-batching')
+                self.assertEqual(int(args[args.index('-c')+1]),2048*slots)
+                self.assertEqual('--cont-batching' in args,slots>1)
+            with self.assertRaises(ValueError):a.plan(meta,hw,16384,False,{},'')
+
+    def test_interrupted_stream_is_not_a_success(self):
+        import benchmark
+        from unittest.mock import patch
+        class Incomplete(list):
+            status=200
+        with patch.object(benchmark.http.client,'HTTPConnection') as client:
+            client.return_value.getresponse.return_value=Incomplete([b'data: {"choices":[{"delta":{"content":"BLUE"}}]}\n'])
+            result=benchmark.one(18080,'test','test','text',0,1)
+            self.assertFalse(result['ok'])
+            self.assertIsNone(result['completion'])
+            client.return_value.request.assert_called_once()
+
+    def test_drive_unavailable_and_bad_hash(self):
+        import smart_cache as c, io, hashlib
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            key='a'*40
+            link='https://huggingface.co/example/model/resolve/'+key+'/sample.gguf'
+            manifest=[(link,'sample.gguf',4,hashlib.sha256(b'GGUF').hexdigest())]
+            blob=io.BytesIO(b'GGUF')
+            blob.status=200
+            with patch.dict(c.os.environ,KOINO_DRIVE_CACHE='1'),patch.object(c.urllib.request,'urlopen',return_value=blob),patch.object(c.shutil,'disk_usage',return_value=c.shutil.disk_usage(d)._replace(free=10**11)):
+                dest,report=c.stage(Path(d),'example/model',manifest,{},c.urllib.request.Request)
+                self.assertEqual(report['transfers'][0]['source'],'https')
+                self.assertFalse(c.valid(dest/'sample.gguf',4,'b'*64))
+
+    def test_missing_shard_is_not_loaded(self):
+        import koino_colab_server as server,io,json
+        from unittest.mock import patch
+        manifest={'sha':'a'*40,'siblings':[{'rfilename':'x-00001-of-00003.gguf'},{'rfilename':'x-00003-of-00003.gguf'}]}
+        with patch.object(server.urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(manifest).encode())):
+            with self.assertRaisesRegex(RuntimeError,'Incomplete'):
+                server.resolve_hf_downloads('org/repo','auto')

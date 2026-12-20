@@ -25,7 +25,6 @@ fn apply(book:&mut Value,date:&str,id:&str,balance:f64,model:&str,exclusive:bool
 }
 pub fn sample(s:&SharedState){
     let lease=s.lab.lease.lock().unwrap().clone();
-    let Some(lease)=lease else{return};
     let (b,rate,count)={
         let g=s.inner.lock().unwrap(); (g.balance,g.usage_rate,g.active_sessions)
     };
@@ -36,12 +35,22 @@ pub fn sample(s:&SharedState){
     let cfg=s.config.read().unwrap().clone();
     let p=s.lab.policy.lock().unwrap().clone();
     let mut book=s.lab.units.lock().unwrap();
+    book["sample_at"]=json!(unix_now());
+    book["rate"]=json!(rate);book["remaining_h"]=json!(rate.filter(|r|*r>0.).map(|r|b/r));
+    let Some(lease)=lease else {
+        book["balance"]=json!(b);
+        book["day"]=json!(book["days"][date].as_f64().unwrap_or_default());
+        book["month"]=json!(book["months"][&date[..7]].as_f64().unwrap_or_default());
+        let next=Policy{session_cu:0.,..p};
+        book["fraction"]=json!(cap(&next,&book));
+        let _=save(&s.data_dir.join("units.json"),book.to_string().as_bytes());
+        return
+    };
     let first=book["lease"]!=lease.name;
     let thresholds=apply(&mut book,date,&lease.name,if first{lease.balance}else{b},&cfg.model_alias,count==1);
     if first{apply(&mut book,date,&lease.name,b,&cfg.model_alias,count==1);}
     let ratio=cap(&p,&book);
-    book["fraction"]=json!(ratio);book["sample_at"]=json!(unix_now());
-    book["rate"]=json!(rate);book["remaining_h"]=json!(rate.filter(|r|*r>0.).map(|r|b/r));
+    book["fraction"]=json!(ratio);
     for n in thresholds{
         if ratio*100.>=n as f64 && !book["alerts"].as_array().is_some_and(|a|a.contains(&json!(n))){
             book["alerts"].as_array_mut().unwrap().push(json!(n));

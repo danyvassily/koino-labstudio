@@ -61,7 +61,10 @@ struct PerformanceView: View {
         let limit = Int(plan.number("context_per_slot") ?? Double(controller.status?.config.contextLength ?? 0))
         return [0,2048,4096,8192,16384,32768,65536,131072].filter { $0 <= limit }
     }
-    private var clients: [Int] { [1,2,4,8].filter { $0 <= Int(plan.number("slots") ?? 1) } }
+    private var clients: [Int] {
+        let cap = min(plan.number("slots") ?? 1, lab.group("policy").number("per_client") ?? 1)
+        return [1, 2, 4, 8].filter { $0 <= Int(cap) }
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -235,6 +238,12 @@ private func export(_ csv: Bool) {
                 tile("P50", bench.formatted("p50_ms"," ms"))
                 tile("P95", bench.formatted("p95_ms"," ms"))
                 tile(tr("Chargement", "Model load"), hw.formatted("load_s", " s", digits: 1))
+            }
+            HStack {
+                tile(tr("Unités estimées par succès", "Estimated units per success"), bench.formatted("estimated_cu_per_success", digits: 6))
+                tile(tr("Unités estimées par million de tokens générés", "Est. units per million output tokens"),
+                     bench.formatted("estimated_cu_per_million", digits: 3))
+                tile(tr("Pic VRAM observé", "Sampled VRAM peak"), hw.group("live").formatted("peak_used_mib", " MiB"))
             }
             GroupBox {
                 VStack(alignment: .leading, spacing: 14) {

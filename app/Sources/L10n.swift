@@ -16,7 +16,7 @@ enum L10n {
         case "gateway.status.running": return isFr ? "En ligne" : "Online"
         case "gateway.status.working": return isFr ? "Requête en cours · GPU actif" : "Generating · GPU active"
         case "gateway.status.starting": return isFr ? "Démarrage Colab…" : "Booting Colab…"
-        case "gateway.status.stopped": return isFr ? "En veille (0,00 u/h)" : "Sleeping (0.00/hr)"
+        case "gateway.status.stopped": return isFr ? "Passerelle en veille" : "Gateway idle"
         case "gateway.status.error": return isFr ? "Attention" : "Needs attention"
 
         case "metric.balance": return isFr ? "Solde Colab" : "Colab Balance"
@@ -61,8 +61,8 @@ enum L10n {
             : "Run any Hugging Face or Ollama model on your Google Colab GPU — zero manual Python or terminal setup."
         case "onb.how.title": return isFr ? "Ce que KOINO fait automatiquement pour toi :" : "What KOINO automates for you:"
         case "onb.how.body": return isFr
-            ? "1) Tu connectes ton compte Google via OAuth officiel.\n2) KOINO installe google-colab-cli & colab-mcp et alloue ton GPU choisi.\n3) KOINO déploie llama-server CUDA + Python automatiquement sur la VM Colab.\n4) Tous tes agents (Hermès, Claude Code, ChatGPT, Cursor) parlent à localhost avec arrêt auto à 0,00 u/h."
-            : "1) Sign in once with official Google OAuth.\n2) KOINO installs google-colab-cli & colab-mcp and allocates your chosen GPU.\n3) KOINO configures CUDA llama-server & Python automatically inside Colab.\n4) Your agents (Hermes, Claude Code, ChatGPT, Cursor) connect to localhost with auto-sleep to 0.00/hr."
+            ? "1) Tu connectes ton compte Google via OAuth officiel.\n2) KOINO installe google-colab-cli & colab-mcp et alloue ton GPU choisi.\n3) KOINO déploie llama-server CUDA + Python automatiquement sur la VM Colab.\n4) Tous tes agents (Hermès, Claude Code, ChatGPT, Cursor) parlent à localhost avec arrêt automatique après inactivité."
+            : "1) Sign in once with official Google OAuth.\n2) KOINO installs google-colab-cli & colab-mcp and allocates your chosen GPU.\n3) KOINO configures CUDA llama-server & Python automatically inside Colab.\n4) Your agents (Hermes, Claude Code, ChatGPT, Cursor) connect to localhost with an idle timeout."
 
         case "auth.install": return isFr ? "Installer Colab CLI & MCP" : "Install Colab CLI & MCP"
         case "auth.signin": return isFr ? "Se connecter avec Google Auth" : "Sign in with Google Auth"
@@ -143,8 +143,8 @@ enum L10n {
             : "Zero Keychain: your Google Colab sign-in is saved in KOINO's private 0600 vault, never in macOS Keychain. No password prompts."
         case "colab.detected.title": return isFr ? "Notebooks Colab déjà actifs sur votre compte" : "Colab notebooks already running on your account"
         case "colab.detected.body": return isFr
-            ? "KOINO a trouvé ces sessions existantes. Réutilisez-en une en 1 clic au lieu d’en créer une nouvelle (évite l’erreur « Allocation refused »), ou libérez-la pour arrêter la consommation."
-            : "KOINO found these existing sessions. Reuse one in 1 click instead of allocating a new one (avoids 'Allocation refused'), or release it to stop billing."
+            ? "Rattacher un notebook y déploie le modèle choisi. Seule la session créée par cette installation peut être libérée ici. Vérifiez les autres dans Colab."
+            : "Attaching deploys your selected model. Only sessions created by this installation can be released here. Manage the others in Colab."
         case "colab.detected.none": return isFr ? "Aucun notebook actif détecté — KOINO en créera un au démarrage." : "No active notebook detected — KOINO will create one on start."
         case "colab.detected.attach": return isFr ? "Utiliser ce notebook" : "Use this notebook"
         case "colab.detected.release": return isFr ? "Libérer" : "Release"

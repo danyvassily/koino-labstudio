@@ -128,7 +128,12 @@ struct GatewayView: View {
         case "running": return L10n.t("gateway.status.running", lang)
         case "starting": return L10n.t("gateway.status.starting", lang)
         case "error": return L10n.t("gateway.status.error", lang)
-        default: return L10n.t("gateway.status.stopped", lang)
+        case "stopping": return lang == "fr" ? "Arrêt en cours…" : "Stopping…"
+        default:
+            if let st, st.activeSessions > 0 || (st.usageRate ?? 0) > 0 {
+                return lang == "fr" ? "Passerelle en veille · Colab actif" : "Gateway idle · Colab active"
+            }
+            return lang == "fr" ? "Passerelle en veille" : "Gateway idle"
         }
     }
 

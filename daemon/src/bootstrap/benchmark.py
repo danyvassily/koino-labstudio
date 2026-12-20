@@ -80,7 +80,16 @@ def bench(d,config):
     def measured(task,ctx,n):
         if time.monotonic()+1>=deadline or (d/'cancel-bench').exists():return None
         row=one(config['port'],key,model,task,ctx,min(300,max(1,int(deadline-time.monotonic()))),kind)
-        row.update(at=int(time.time()),model=model,engine=kind,concurrency=n,
+        live=hw.get("live") or hw.get("after",{})
+        try:
+            sample=json.loads((d/"sample.json").read_text())
+            if abs(time.time()-sample["sample_at"])<60 and sample["gpu"]==live.get("gpu"):live=sample
+        except (OSError,ValueError,TypeError,KeyError):pass
+        rate=config.get("rate")
+        row.update(estimated_cu=rate*row["total_ms"]/3600000/n if rate else None,rate=rate,
+                   gpu_sample_at=live.get("sample_at"),peak_used_mib=live.get("peak_used_mib"),
+                   gpu_utilization=live.get("utilization"),free_ram_mib=live.get("free_ram_mib"),
+                   at=int(time.time()),model=model,engine=kind,concurrency=n,
                    gpu=hw.get('after',{}).get('gpu'),quant=hw.get('model',{}).get('quantization'),
                    revision=hw.get('cache',{}).get('revision'),profile=config['profile'],
                    settings=hw.get('plan',{}),cold_s=hw.get('cold_s'),load_s=hw.get('load_s'),
