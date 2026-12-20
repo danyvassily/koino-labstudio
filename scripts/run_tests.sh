@@ -100,7 +100,7 @@ opener.addheaders = [("Authorization","Bearer "+(pathlib.Path(os.environ["KOINO_
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
-    assert st["version"] == "2.0.0", st["version"]
+    assert st["version"] == "2.1.0", st["version"]
     assert "claude_mcp_ready" in st["prerequisites"]
     assert st["prerequisites"]["secret_vault_ready"] is True
     assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
@@ -143,9 +143,9 @@ import json, subprocess, sys
 bin_path = sys.argv[1]
 
 cli_st = subprocess.run([bin_path, "status", "--port", "18689", "--json"], capture_output=True, text=True, check=True)
-assert json.loads(cli_st.stdout)["version"] == "2.0.0"
+assert json.loads(cli_st.stdout)["version"] == "2.1.0"
 
-for name in ("diagnostics","gpu","latency","cache","budget","performance","profiles","optimize","benchmark","engines"):
+for name in ("diagnostics","gpu","latency","cache","budget","performance","profiles","optimize","benchmark","engines","advisor","compare"):
     out = subprocess.run([bin_path,name,"--port","18689"],capture_output=True,text=True,check=True)
     json.loads(out.stdout)
 for args in (["benchmark","--units","0.1"],["budget","--settings",'{"session_cu":6}'],["optimize","--confirm","--settings",'{"slots":3}']):
@@ -164,11 +164,11 @@ mcp_proc = subprocess.run([bin_path, "--mcp", "--control-port", "18689"], input=
 lines = [json.loads(l) for l in mcp_proc.stdout.strip().splitlines()]
 assert len(lines) == 4, lines
 assert "policy" in json.loads(lines[2]["result"]["content"][0]["text"])
-assert lines[0]["result"]["serverInfo"]["version"] == "2.0.0"
-assert len(lines[1]["result"]["tools"]) == 23
+assert lines[0]["result"]["serverInfo"]["version"] == "2.1.0"
+assert len(lines[1]["result"]["tools"]) == 25
 assert lines[2]["result"]["isError"] is False
-assert "2.0.0" in lines[3]["result"]["content"][0]["text"]
-print("SMOKE_CLI_AND_MCP_STDIO_OK (23 tools)")
+assert "2.1.0" in lines[3]["result"]["content"][0]["text"]
+print("SMOKE_CLI_AND_MCP_STDIO_OK (25 tools)")
 PY
 
 echo "=== 5/5 Open-source hygiene audit (secrets & personal paths) ==="

@@ -4,6 +4,7 @@ struct GatewayView: View {
     @Environment(\.colorScheme) private var scheme
     let controller: StudioController
     @State private var showStartConfirm: Bool = false
+    @State private var showAdvisor: Bool = false
 
     private var lang: String { controller.lang }
     private var st: StudioStatus? { controller.status }
@@ -50,6 +51,9 @@ struct GatewayView: View {
             let fit = st?.vramFit.message(lang) ?? ""
             Text("\(gpu) · \(model)\n\(fit)")
         }
+        .sheet(isPresented: $showAdvisor) {
+            ConfigAdvisorView(controller: controller)
+        }
     }
 
     private var headerRow: some View {
@@ -91,6 +95,14 @@ struct GatewayView: View {
                 .buttonStyle(StudioPrimaryButtonStyle())
                 .help(L10n.t("gateway.open.notebook", lang))
             }
+
+            Button {
+                showAdvisor = true
+            } label: {
+                Label(lang == "fr" ? "Conseiller" : "Advisor", systemImage: "sparkles")
+            }
+            .buttonStyle(StudioPrimaryButtonStyle())
+            .help(L10n.t("advisor.cta", lang))
 
             Button {
                 controller.onboardingStep = 1

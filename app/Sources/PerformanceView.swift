@@ -77,10 +77,12 @@ struct PerformanceView: View {
             }
             Picker("", selection: $section) {
                 Text("Performance").tag(0)
-                Text("Benchmark Lab").tag(1)
-                Text("Smart Cache").tag(2)
+                Text("Benchmark").tag(1)
+                Text(tr("Comparateur", "Compare")).tag(5)
+                Text(tr("Routeur", "Router")).tag(6)
+                Text("Cache").tag(2)
                 Text(tr("Budget", "Costs")).tag(3)
-                Text(tr("Paramètres avancés", "Advanced settings")).tag(4)
+                Text(tr("Avancé", "Advanced")).tag(4)
             }.labelsHidden().pickerStyle(.segmented)
             if let error {
                 HStack {
@@ -96,9 +98,11 @@ struct PerformanceView: View {
                     case 2: cache
                     case 3: costs
                     case 4: settings
+                    case 5: ModelComparatorView(controller: controller)
+                    case 6: SmartRouterView(controller: controller, draft: $draft, labSecrets: lab.group("secrets"))
                     default: monitor
                     }
-                    if section >= 2 {
+                    if section >= 2 && section != 5 {
                         HStack {
                             Button(tr("Enregistrer", "Save")) {
                                 let original = lab.group("policy")

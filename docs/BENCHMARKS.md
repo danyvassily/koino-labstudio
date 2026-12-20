@@ -35,3 +35,7 @@ P50 et P95 sont calculés par rang supérieur sur les durées des réponses sans
 Les paliers de contexte ordinaires vont de 2 048 à 131 072 tokens selon la fenêtre chargée. La génération réserve une partie du contexte. Un test de limite exacte utilise séparément des identifiants de tokens précomptés et vérifie le nombre évalué, la sortie et le drapeau de troncature. Le moteur peut signaler une saturation à la limite exacte.
 
 Les campagnes de concurrence sont limitées par les slots actifs et par le quota par client. Recharger avec 2, 4 ou 8 slots augmente la mémoire. L’application ne change pas de moteur ni de GPU au cours d’une série.
+
+## Comparateur côte à côte (V2.1)
+
+L’onglet `Comparateur` (`GET/POST /lab/compare`, `koino compare`) agrège `benchmarks.jsonl` et `comparisons.jsonl` par `(model, gpu, quant, engine)`, calcule le gagnant pondéré par cas d’usage et permet d’envoyer un même prompt aux cibles déjà joignables. Les métriques natives `timings.predicted_per_second` sont privilégiées ; à défaut, le débit calculé est marqué `tps_estimated: true` (`*`). Ni le prompt ni la réponse ne sont persistés dans `comparisons.jsonl`.

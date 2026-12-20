@@ -20,10 +20,17 @@ pub struct Policy{
     pub daily_cu:f64,pub monthly_cu:f64,pub allow_wake:bool,pub stop_at_limit:bool,
     pub profile:String,pub slots:usize,pub thinking:String,pub speculative:bool,
     pub cache_gb:u64,pub router:bool,pub kv:String,pub flash:String,pub engram:String,
-    pub per_client:usize,pub compression:bool,pub spec_verdict:std::collections::BTreeMap<String,String>
+    pub per_client:usize,pub compression:bool,pub spec_verdict:std::collections::BTreeMap<String,String>,
+    pub auto_failover:bool,pub fallback_order:Vec<String>,
+    pub mac_local_model:String,
+    pub personal_gpu_url:String,pub personal_gpu_model:String,
+    pub allow_external_fallback:bool,pub external_api_url:String,pub external_api_model:String
+}
+pub fn default_fallback_order()->Vec<String>{
+    vec!["colab".into(),"mac_local".into(),"personal_gpu".into(),"external_api".into()]
 }
 impl Default for Policy{
-    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false,spec_verdict:Default::default()}}
+    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false,spec_verdict:Default::default(),auto_failover:false,fallback_order:default_fallback_order(),mac_local_model:String::new(),personal_gpu_url:String::new(),personal_gpu_model:String::new(),allow_external_fallback:false,external_api_url:String::new(),external_api_model:String::new()}}
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f64,pub owned:bool}
@@ -157,7 +164,11 @@ pub fn snapshot(s:&SharedState)->Value{
     let recent=s.lab.history.lock().unwrap().clone();
     let ctx=s.config.read().unwrap().context_length;
     let summary=crate::context::summary(recent.iter().find(|r|r["channel"]=="text"),ctx as u64);
-    json!({"cost":s.lab.units.lock().unwrap().clone(),"clients":s.lab.line.lock().unwrap().clients.clone(),"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
+    let secrets=json!({
+        "personal_gpu_key_present":crate::config::has_local_secret(&s.data_dir,"personal_gpu_key"),
+        "external_api_key_present":crate::config::has_local_secret(&s.data_dir,"external_api_key")
+    });
+    json!({"cost":s.lab.units.lock().unwrap().clone(),"clients":s.lab.line.lock().unwrap().clients.clone(),"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"secrets":secrets,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
 }
 
 

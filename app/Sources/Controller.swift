@@ -308,6 +308,78 @@ final class StudioController {
         _ = await postJSON("/system/launchd", payload: ["enabled": enabled])
     }
 
+    func fetchAdvisor(
+        gpu: String,
+        useCase: String,
+        preferUncensored: Bool,
+        enableTts: Bool,
+        budgetTier: String
+    ) async throws -> [String: Any] {
+        try await labRequest("/advisor", [
+            "gpu": gpu,
+            "use_case": useCase,
+            "prefer_uncensored": preferUncensored,
+            "enable_tts": enableTts,
+            "budget_tier": budgetTier,
+        ])
+    }
+
+    func fetchComparisonMatrix(useCase: String) async throws -> [String: Any] {
+        let q = useCase.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "assistant"
+        return try await labRequest("/compare?use_case=\(q)")
+    }
+
+    func runModelComparison(
+        prompt: String,
+        useCase: String,
+        targets: [[String: Any]],
+        maxTokens: Int = 256
+    ) async throws -> [String: Any] {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/lab/compare") else {
+            throw URLError(.badURL)
+        }
+        var req = signed(url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 120
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "prompt": prompt,
+            "use_case": useCase,
+            "max_tokens": maxTokens,
+            "targets": targets,
+        ])
+        let (data, resp) = try await searchSession.data(for: req)
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let http = resp as? HTTPURLResponse else { throw URLError(.cannotParseResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "KOINO", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: value["error"] as? String ?? "HTTP \(http.statusCode)"])
+        }
+        return value
+    }
+
+    func fetchFailoverStatus() async throws -> [String: Any] {
+        try await labRequest("/failover")
+    }
+
+    func saveFallbackSecret(target: String, value: String) async throws -> [String: Any] {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)/secrets/fallback-key") else {
+            throw URLError(.badURL)
+        }
+        var req = signed(url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["target": target, "value": value])
+        let (data, resp) = try await session.data(for: req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let http = resp as? HTTPURLResponse else { throw URLError(.cannotParseResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "KOINO", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: obj["error"] as? String ?? "HTTP \(http.statusCode)"])
+        }
+        return obj
+    }
+
     func searchCatalog(
         query: String,
         source: String = "all",

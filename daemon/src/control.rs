@@ -43,6 +43,32 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             write_json(&mut stream,200,"OK",&result.to_string())
         },
         ("GET","/lab/engines")=>write_json(&mut stream,200,"OK",&crate::engines::probe(&state,&query_param(query,"name").unwrap_or_default()).to_string()),
+        ("GET","/lab/failover")=>write_json(&mut stream,200,"OK",&crate::engines::failover_status(&state).to_string()),
+        ("GET","/lab/advisor")=>{
+            let req=serde_json::json!({
+                "gpu": query_param(query,"gpu"),
+                "use_case": query_param(query,"use_case"),
+                "prefer_uncensored": query_param(query,"uncensored").map(|v|v=="1"||v=="true").unwrap_or(false),
+                "enable_tts": query_param(query,"tts").map(|v|v=="1"||v=="true").unwrap_or(false),
+                "budget_tier": query_param(query,"budget_tier")
+            });
+            write_json(&mut stream,200,"OK",&crate::advisor::recommend_setup(&state,&req).to_string())
+        },
+        ("POST","/lab/advisor")=>{
+            let req=serde_json::from_str(&body).unwrap_or_else(|_|serde_json::json!({}));
+            write_json(&mut stream,200,"OK",&crate::advisor::recommend_setup(&state,&req).to_string())
+        },
+        ("GET","/lab/compare")=>{
+            let uc=query_param(query,"use_case").unwrap_or_else(||"assistant".into());
+            write_json(&mut stream,200,"OK",&crate::comparator::matrix(&state,&uc).to_string())
+        },
+        ("POST","/lab/compare")=>{
+            let req=serde_json::from_str(&body).unwrap_or_else(|_|serde_json::json!({}));
+            match crate::comparator::run_comparison(&state,&req){
+                Ok(v)=>write_json(&mut stream,200,"OK",&v.to_string()),
+                Err(e)=>write_json(&mut stream,400,"Bad Request",&serde_json::json!({"error":e}).to_string())
+            }
+        },
         ("GET","/lab/benchmark")=>write_json(&mut stream,200,"OK",&crate::bench::summary(&state).to_string()),
         ("POST","/lab/benchmark")=>{
             match crate::bench::start(&state,&serde_json::from_str(&body).unwrap_or_default()){
@@ -457,6 +483,32 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             colab_runtime::inspect_prerequisites(&state, false);
             state.push_log("Removed Hugging Face token from private 0600 vault.");
             write_json(&mut stream, 200, "OK", &state.to_status_json());
+        }
+        ("POST", "/secrets/fallback-key") => {
+            let v = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+            let target = v["target"].as_str().unwrap_or("");
+            let secret_name = match target {
+                "personal_gpu" => "personal_gpu_key",
+                "external_api" => "external_api_key",
+                _ => {
+                    write_json(&mut stream, 400, "Bad Request", "{\"ok\":false,\"error\":\"target must be personal_gpu or external_api\"}");
+                    return;
+                }
+            };
+            let val = v["value"].as_str().unwrap_or("").trim();
+            if val.is_empty() {
+                delete_local_secret(&state.data_dir, secret_name);
+                state.push_log(&format!("Removed {target} key from private 0600 vault."));
+                write_json(&mut stream, 200, "OK", &crate::engines::failover_status(&state).to_string());
+            } else {
+                match save_local_secret(&state.data_dir, secret_name, val) {
+                    Ok(()) => {
+                        state.push_log(&format!("Saved {target} key in private 0600 vault."));
+                        write_json(&mut stream, 200, "OK", &crate::engines::failover_status(&state).to_string());
+                    }
+                    Err(e) => write_json(&mut stream, 400, "Bad Request", &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&e.to_string()))),
+                }
+            }
         }
         ("POST", "/system/launchd") => {
             let enabled = parse_json(&body).ok().and_then(|v| v.get("enabled").and_then(|b| b.as_bool())).unwrap_or(false);

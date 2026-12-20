@@ -1,4 +1,6 @@
+mod advisor;
 mod colab_runtime;
+mod comparator;
 mod config;
 mod lab;
 mod cost;
@@ -724,6 +726,53 @@ mod tests {
         assert_ne!(c_start, 0);
         assert!(err_start.contains("confirmation"));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn proxy_auto_failover_routes_to_personal_gpu_when_colab_stopped() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let stub = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stub_port = stub.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut s, _)) = stub.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = r#"{"choices":[{"message":{"role":"assistant","content":"FAILOVER_OK"}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let (mut st_arc, dir) = isolated_state("failover");
+        let st = Arc::get_mut(&mut st_arc).unwrap();
+        st.no_colab.store(false, std::sync::atomic::Ordering::SeqCst);
+        let st = st_arc;
+        {
+            let mut p = st.lab.policy.lock().unwrap();
+            p.auto_failover = true;
+            p.fallback_order = vec!["personal_gpu".into()];
+            p.personal_gpu_url = format!("http://127.0.0.1:{stub_port}");
+            p.personal_gpu_model = "local-backup".into();
+        }
+        let listen_port = proxy::spawn_proxy_listener(Arc::clone(&st), ProxyKind::Llm).unwrap();
+        let payload = r#"{"model":"koino-llm","messages":[{"role":"user","content":"hi"}]}"#;
+        let req = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{listen_port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            st.gateway_key,
+            payload.len()
+        );
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", listen_port)).unwrap();
+        client.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        assert!(raw.contains("X-Koino-Backend: personal_gpu"), "got: {raw}");
+        assert!(raw.contains("FAILOVER_OK"), "got: {raw}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -166,6 +166,19 @@ enum L10n {
             ? "Si tu ne sais pas régler l’application ou si un modèle bloque : (1) clique sur « Ouvrir mon notebook Colab » pour accéder directement à ta page Colab dans le navigateur, ou (2) va dans Connecteurs pour copier un prompt prêt à coller afin qu’une IA (Hermès, Claude Code, Codex, Antigravity) règle tout pour toi."
             : "Unsure how to configure settings or stuck on an error? (1) Click 'Open Colab Notebook' to jump straight to your Google Colab page in the browser, or (2) open Connectors to copy a 1-click prompt so an AI assistant (Hermes, Claude Code, Codex, Antigravity) configures everything for you."
         case "gateway.help.connectors": return isFr ? "Aide IA (Connecteurs)" : "AI Setup Help (Connectors)"
+        case "advisor.cta": return isFr ? "Trouver ma meilleure configuration" : "Find My Best Setup"
+        case "advisor.title": return isFr ? "Trouver ma meilleure configuration" : "Find My Best Setup"
+        case "advisor.subtitle": return isFr
+            ? "Choisis ton GPU et ton usage. KOINO classe les modèles compatibles selon les benchmarks mesurés (et indique clairement les estimations)."
+            : "Pick your GPU and use case. KOINO ranks compatible models using measured benchmarks when available (and clearly flags estimates)."
+        case "advisor.apply": return isFr ? "Appliquer cette configuration" : "Apply This Setup"
+        case "advisor.measured": return isFr ? "Mesuré" : "Measured"
+        case "advisor.estimated": return isFr ? "Estimé" : "Estimated"
+        case "comp.title": return isFr ? "Comparateur de modèles" : "Model Comparator"
+        case "comp.run": return isFr ? "Comparer ces modèles" : "Compare Selected Models"
+        case "comp.winner": return isFr ? "Recommandation" : "Recommended"
+        case "failover.title": return isFr ? "Secours automatique & Smart Router" : "Auto-Failover & Smart Router"
+        case "failover.active": return isFr ? "Secours actif" : "Failover armed"
         default: return key
         }
     }

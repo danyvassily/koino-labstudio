@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-2.0.0-8b7cff" alt="Version 2.0.0" />
+  <img src="https://img.shields.io/badge/Version-2.1.0-8b7cff" alt="Version 2.1.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.fr.md"><strong>🇫🇷 Lire la documentation en Français (README.fr.md)</strong></a>
 </p>
@@ -31,7 +31,7 @@ cd koino-labstudio
 ./scripts/package_dmg.sh
 ```
 
-The build produces `dist/staging/KOINO labstudio.app`. The disk image is `dist/KOINO-labstudio-v2.0.0-arm64.dmg`. The build signs locally with the configured identity or an ad hoc signature. It does not notarize the application.
+The build produces `dist/staging/KOINO labstudio.app`. The disk image is `dist/KOINO-labstudio-v2.1.0-arm64.dmg`. The build signs locally with the configured identity or an ad hoc signature. It does not notarize the application.
 
 When upgrading, finish any active generation and verify your Colab sessions before stopping an older daemon. Two versions cannot listen on the same ports. Preserve the existing Application Support directory. To test independently, supply a separate KOINO_DATA_DIR and configure distinct control, gateway and forwarding ports.
 
@@ -47,7 +47,7 @@ When upgrading, finish any active generation and verify your Colab sessions befo
 
 Lab includes performance charts, controlled benchmarks, cache inventory, budgets and advanced settings. Hardware readings, model metadata and estimated memory appear separately. Test the current model before extrapolating from a hardware label. The [test report](docs/TEST_REPORT.md) lists measured results and [limitations](docs/LIMITATIONS.md).
 
-Connectors can install the `koino` command. The same daemon exposes 23 MCP tools over stdio through `koino --mcp`. Read-only examples include `koino diagnostics`, `koino profiles`, `koino engines`, `koino latency` and `koino budget`. See `koino help` for the other commands. Protect access to these tools as you would the service itself.
+Connectors can install the `koino` command. The same daemon exposes 25 MCP tools over stdio through `koino --mcp`. New in `v2.1.0`: **Find My Best Setup** (`koino advisor` / `koino_advisor`), **Model Comparator** (`koino compare` / `koino_compare`, prompt-free metrics persistence), and **Multi-Backend Auto-Failover Smart Router** (Colab → Mac local → Personal GPU server → Opt-in HTTPS external API). Read-only examples include `koino diagnostics`, `koino profiles`, `koino engines`, `koino latency` and `koino budget`. See `koino help` for the other commands. Protect access to these tools as you would the service itself.
 
 ### Guides and support
 

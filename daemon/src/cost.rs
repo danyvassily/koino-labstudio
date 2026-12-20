@@ -78,7 +78,17 @@ pub fn set_policy(s:&SharedState,body:&Value)->Result<Value,String>{
         || !matches!(p.flash.as_str(),"auto"|"on"|"off")
         || !matches!(p.engram.as_str(),"auto"|"on"|"off")
         || !matches!(p.thinking.as_str(),"AUTO"|"OFF"|"LOW"|"MEDIUM"|"HIGH")
-        {return Err("Invalid limits, mode or missing wake budget".into())}
+        || {
+            let valid_tiers=["colab","mac_local","personal_gpu","external_api"];
+            let mut seen=std::collections::BTreeSet::new();
+            p.fallback_order.is_empty()
+                || p.fallback_order.iter().any(|t|!valid_tiers.contains(&t.as_str())||!seen.insert(t.as_str()))
+        }
+        || (!p.personal_gpu_url.trim().is_empty()
+            && !(p.personal_gpu_url.trim().starts_with("http://")||p.personal_gpu_url.trim().starts_with("https://")))
+        || (!p.external_api_url.trim().is_empty()
+            && !p.external_api_url.trim().starts_with("https://"))
+        {return Err("Invalid limits, mode, URL (https:// required for external API), fallback order, or missing wake budget".into())}
     save(&s.data_dir.join("policy.json"),v.to_string().as_bytes()).map_err(|e|e.to_string())?;
     *lock=p;
     Ok(v)

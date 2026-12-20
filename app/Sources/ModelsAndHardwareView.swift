@@ -3,6 +3,7 @@ import SwiftUI
 struct ModelsAndHardwareView: View {
     @Environment(\.colorScheme) private var scheme
     let controller: StudioController
+    @State private var showAdvisor: Bool = false
 
     private var lang: String { controller.lang }
     private var cfg: DaemonConfig? { controller.status?.config }
@@ -14,6 +15,9 @@ struct ModelsAndHardwareView: View {
                 ModelHubBrowserView(controller: controller, isOnboarding: false)
             }
         }
+        .sheet(isPresented: $showAdvisor) {
+            ConfigAdvisorView(controller: controller)
+        }
     }
 
     private var gpuAndMemorySection: some View {
@@ -24,6 +28,12 @@ struct ModelsAndHardwareView: View {
                 Text(lang == "fr" ? "Carte graphique & Mémoire Colab" : "GPU, RAM & Runtime Parameters")
                     .font(.system(size: 20, weight: .bold))
                 Spacer()
+                Button {
+                    showAdvisor = true
+                } label: {
+                    Label(L10n.t("advisor.cta", lang), systemImage: "sparkles")
+                }
+                .buttonStyle(StudioPrimaryButtonStyle(prominent: true))
                 Picker("Mode", selection: Binding(
                     get: { cfg?.executionMode ?? "colab" },
                     set: { m in Task { await controller.updateConfig(["execution_mode": m]) } }

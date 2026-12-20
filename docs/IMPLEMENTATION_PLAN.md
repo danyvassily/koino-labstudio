@@ -69,3 +69,9 @@ Le panneau Lab regroupe les mesures disponibles, le coût, les réglages et l’
 ### 13 · expose performance controls in CLI and MCP and ship the macOS 2.0 build
 
 Onze commandes partagées entre la CLI et MCP. Les modifications de politique exigent une confirmation par ces deux voies. Les tests de bout en bout vérifient 23 outils et les refus des appels non autorisés. Compilation release et signature locale réussies sur Apple Silicon. Le test de voix sur T4 a motivé une vérification audio au démarrage.
+
+### 14 · V2.1 advisor, model comparator, and multi-backend failover router
+
+- Correctif `proxy.rs` sur l’admission `mac_local` quand `X-Koino-Route` est absent.
+- Presets enrichis (`Qwen3.5-9B-Uncensored-Q8_0`, `Qwen4-35B-A3B` candidats MoE, `Qwen3-Coder-30B-A3B`, `Qwen2.5-VL-7B`).
+- Conseiller (« Trouver ma meilleure configuration »), Comparateur de modèles et Smart Router de secours automatique exposés en HTTP, CLI, MCP (25 outils) et SwiftUI.

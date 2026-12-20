@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-blue.svg" alt="Licence MIT" /></a>
-  <img src="https://img.shields.io/badge/Version-2.0.0-8b7cff" alt="Version 2.0.0" />
+  <img src="https://img.shields.io/badge/Version-2.1.0-8b7cff" alt="Version 2.1.0" />
   <img src="https://img.shields.io/badge/Plateforme-macOS%2014%2B%20(SwiftUI%20%2B%20Rust)-black" alt="macOS 14+" />
   <a href="README.md"><strong>🇬🇧 Read English documentation (README.md)</strong></a>
 </p>
@@ -31,7 +31,7 @@ cd koino-labstudio
 ./scripts/package_dmg.sh
 ```
 
-L’application compilée se trouve dans `dist/staging/KOINO labstudio.app`. L’image disque porte le nom `dist/KOINO-labstudio-v2.0.0-arm64.dmg`. Le script utilise la signature locale configurée ou une signature ad hoc. Il ne soumet pas l’application à la notarisation Apple.
+L’application compilée se trouve dans `dist/staging/KOINO labstudio.app`. L’image disque porte le nom `dist/KOINO-labstudio-v2.1.0-arm64.dmg`. Le script utilise la signature locale configurée ou une signature ad hoc. Il ne soumet pas l’application à la notarisation Apple.
 
 Pour une mise à jour, terminer les requêtes en cours et vérifier les sessions Colab avant d’arrêter le service précédent. Deux versions ne peuvent pas écouter les mêmes ports. Conserver le répertoire Application Support. Pour un essai indépendant, choisir un autre KOINO_DATA_DIR et des ports de contrôle, de passerelle et de redirection distincts.
 
@@ -47,7 +47,7 @@ Pour une mise à jour, terminer les requêtes en cours et vérifier les sessions
 
 Lab regroupe le suivi des performances, Benchmark Lab, l’inventaire du cache, le budget et les paramètres avancés. Les mesures du matériel, les métadonnées et les estimations de mémoire sont distinctes. Consulter le [rapport de tests](docs/TEST_REPORT.md) et les [limites](docs/LIMITATIONS.md) pour connaître les configurations réellement essayées.
 
-Connecteurs propose l’installation de la commande `koino`. Le même service fournit 23 outils MCP sur les flux standard avec `koino --mcp`. Pour examiner la configuration, utiliser `koino diagnostics`, `koino profiles`, `koino engines`, `koino latency` ou `koino budget`. La commande `koino help` liste les autres possibilités. Réserver ces outils aux agents autorisés.
+Connecteurs propose l’installation de la commande `koino`. Le même service fournit 25 outils MCP sur les flux standard avec `koino --mcp`. Nouveautés **`v2.1.0`** : **Trouver ma meilleure configuration** (`koino advisor` / `koino_advisor`), **Comparateur de modèles** (`koino compare` / `koino_compare`, sans stockage des prompts) et **Système de secours automatique / Smart Router** (Colab → Mac local → Serveur GPU personnel → API externe HTTPS autorisée). Pour examiner la configuration, utiliser `koino diagnostics`, `koino profiles`, `koino engines`, `koino latency` ou `koino budget`. La commande `koino help` liste les autres possibilités. Réserver ces outils aux agents autorisés.
 
 ### Guides
 

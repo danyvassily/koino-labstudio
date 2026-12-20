@@ -14,6 +14,7 @@ STAGE_DMG="$(mktemp -d "${TMPDIR:-/tmp}/koino-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE_DMG"' EXIT
 
 ditto --noextattr "$APP_SRC" "$STAGE_DMG/KOINO labstudio.app"
+xattr -cr "$STAGE_DMG/KOINO labstudio.app"
 ln -s /Applications "$STAGE_DMG/Applications"
 codesign --verify --deep --strict "$STAGE_DMG/KOINO labstudio.app"
 hdiutil create -volname "KOINO labstudio" -srcfolder "$STAGE_DMG" -ov -format UDZO "$OUT_DMG"

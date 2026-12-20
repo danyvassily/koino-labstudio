@@ -41,3 +41,9 @@ Les 100 requêtes récentes restent en mémoire. Les benchmarks utilisent un jou
 | GET | /lab/engines | Capacités et sondes locales facultatives |
 | GET | /lab/recommend | Modèle déjà chargé éligible |
 | POST | /context/preview | Aperçu explicite de références dupliquées |
+
+## Ajout V2.1 — Conseiller, Comparateur et Secours automatique
+
+- `daemon/src/advisor.rs` (`GET/POST /lab/advisor`, `koino advisor`, `koino_advisor`) : recommande jusqu’à 3 configurations compatibles par GPU et cas d’usage (`coding`, `assistant`, `reasoning`, `content`, `agents`, `multimodal`). Distingue strictement `measured` (issu de `benchmarks.jsonl`) et `estimated`.
+- `daemon/src/comparator.rs` (`GET/POST /lab/compare`, `koino compare`, `koino_compare`) : agrège `benchmarks.jsonl` et `comparisons.jsonl` sans jamais écrire les prompts ni les réponses sur disque. Le mode direct interroge uniquement les cibles déjà actives (Colab, Ollama, MLX, vLLM, serveur GPU personnel, API externe autorisée).
+- `daemon/src/engines.rs` + `daemon/src/proxy.rs` (`GET /lab/failover`, `POST /secrets/fallback-key`) : chaîne de secours opt-in `colab → mac_local → personal_gpu → external_api`. Bascule uniquement avant le premier octet de réponse (pas de double exécution). `external_api` exige `allow_external_fallback=true`, une URL `https://` et l’absence de `X-Koino-Privacy: local`.

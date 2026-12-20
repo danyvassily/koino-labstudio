@@ -223,6 +223,8 @@ fn mcp_tools_list_json() -> String {
             "cache"=>("Inspect the last VM cache inventory and transfers.",json!({})),
             "latency"=>("Read timings and token counts without prompts.",json!({})),
             "profiles"=>("List tuning profiles and active settings.",json!({})),
+            "advisor"=>("Find the best model, quantization, context and runtime settings for a GPU and use case (labels measured vs estimated).",json!({"gpu":{"type":"string"},"use_case":{"enum":["coding","assistant","reasoning","content","agents","multimodal"]},"prefer_uncensored":{"type":"boolean"},"enable_tts":{"type":"boolean"},"budget_tier":{"enum":["eco","balanced","performance"]}})),
+            "compare"=>("Return the measured model comparison matrix and use-case winner, or run a live side-by-side comparison when prompt & targets are supplied.",json!({"use_case":{"type":"string"},"prompt":{"type":"string"},"max_tokens":{"type":"integer"},"targets":{"type":"array"}})),
             _=>("Read the performance dashboard.",json!({}))
         };
         list["tools"].as_array_mut().unwrap().push(json!({"name":format!("koino_{cmd}"),"description":description,
@@ -231,13 +233,18 @@ fn mcp_tools_list_json() -> String {
     list.to_string()
 }
 
-const LAB_COMMANDS:[&str;11]=["diagnostics","gpu","cache","budget","latency","performance","recommend","profiles","benchmark","optimize","engines"];
+const LAB_COMMANDS:[&str;13]=["diagnostics","gpu","cache","budget","latency","performance","recommend","profiles","benchmark","optimize","engines","advisor","compare"];
 fn lab_command(cmd:&str,args:&serde_json::Value,port:u16)->(bool,String){
     use serde_json::{Value,json};
     let get=|path:&str|call_daemon_api(port,"GET",path,None,8000);
     let post=|path:&str,value:&Value|call_daemon_api(port,"POST",path,Some(&value.to_string()),8000);
     let arg=|k:&str|percent_encode(args[k].as_str().unwrap_or(""));
     match cmd {
+        "advisor"=>return post("/lab/advisor",args),
+        "compare" if args.get("prompt").and_then(|v|v.as_str()).is_some_and(|s|!s.trim().is_empty())=>{
+            return call_daemon_api(port,"POST","/lab/compare",Some(&args.to_string()),120_000)
+        },
+        "compare"=>return get(&format!("/lab/compare?use_case={}",arg("use_case"))),
         "recommend"=>return get(&format!("/lab/recommend?task={}&context={}&privacy={}",arg("task"),args["context"].as_u64().unwrap_or(0),arg("privacy"))),
         "engines"=>return get(&format!("/lab/engines?name={}",arg("name"))),
         "benchmark" if args["cancel"]==true =>return post("/lab/cancel",&json!({})),
@@ -273,14 +280,20 @@ fn lab_flags(rest:&[String])->Result<serde_json::Value,String>{
         match flag.as_str(){
             "--confirm"=>value["confirmed"]=true.into(),
             "--cancel"=>value["cancel"]=true.into(),
+            "--uncensored"=>value["prefer_uncensored"]=true.into(),
+            "--tts"=>value["enable_tts"]=true.into(),
             "--json"=>(),
             "--port"|"--control-port"=>{args.next().ok_or("Missing port")?;},
-            "--task"|"--privacy"|"--name"=>value[&flag[2..]]=args.next().ok_or("Missing option value")?.clone().into(),
-            "--units"|"--seconds"|"--repeats"|"--clients"|"--contexts"|"--context"|"--settings"=>{
+            "--task"|"--privacy"|"--name"|"--gpu"|"--use-case"|"--budget-tier"|"--prompt"=>{
+                let key=flag[2..].replace('-',"_" );
+                value[key.as_str()]=args.next().ok_or("Missing option value")?.clone().into()
+            },
+            "--units"|"--seconds"|"--repeats"|"--clients"|"--contexts"|"--context"|"--settings"|"--targets"|"--max-tokens"=>{
                 let raw=args.next().ok_or("Missing JSON argument")?;
                 let item:serde_json::Value=serde_json::from_str(raw).map_err(|_|format!("Invalid JSON after {flag}"))?;
-                if matches!(flag.as_str(),"--clients"|"--contexts")&&!item.is_array(){return Err("Expected JSON array".into())}
-                value[&flag[2..]]=item
+                if matches!(flag.as_str(),"--clients"|"--contexts"|"--targets")&&!item.is_array(){return Err("Expected JSON array".into())}
+                let key=flag[2..].replace('-',"_" );
+                value[key.as_str()]=item
             }
             _=>return Err(format!("Unknown option {flag}"))
         }

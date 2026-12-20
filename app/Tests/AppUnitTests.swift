@@ -79,7 +79,7 @@ struct AppUnitTests {
     private static func testStudioStatusFullJsonDecoding() throws {
         let json = #"""
         {
-          "version": "2.0.0",
+          "version": "2.1.0",
           "pid": 1234,
           "state": "running",
           "llm_online": true,
@@ -180,7 +180,7 @@ struct AppUnitTests {
         }
         """#
         let decoded = try JSONDecoder().decode(StudioStatus.self, from: Data(json.utf8))
-        guard decoded.version == "2.0.0",
+        guard decoded.version == "2.1.0",
               decoded.detectedSessions?.first?.endpoint == "gpu-t4-s-abc",
               decoded.detectedSessions?.first?.tracked == false,
               L10n.t("colab.detected.attach", "fr") == "Utiliser ce notebook",

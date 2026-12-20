@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProxyKind {
     Llm,
     Tts,
@@ -182,11 +182,26 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     };
     let upstream_addr: SocketAddr = ([127, 0, 0, 1], upstream_port).into();
 
+    let privacy_local_only = find_header_end(&initial_buf).is_some_and(|end| {
+        String::from_utf8_lossy(&initial_buf[..end]).lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("x-koino-privacy") && v.trim().eq_ignore_ascii_case("local")
+            })
+        })
+    });
+
     let admission=Instant::now();
     let _admission=if intent==RequestIntent::Inference{
-        match crate::lab::admit(&state,&client,&client_name,route.as_ref().is_some_and(|r|r.local)){
+        match crate::lab::admit(&state,&client,&client_name,local){
             Ok(permit)=>Some(permit),
-            Err(msg)=>{write_503(&mut client,&serde_json::json!({"error":{"message":msg}}).to_string());return}
+            Err(msg)=>{
+                if kind == ProxyKind::Llm
+                    && try_auto_failover(&state, &mut client, &mut initial_buf, privacy_local_only)
+                {
+                    return;
+                }
+                write_503(&mut client,&serde_json::json!({"error":{"message":msg}}).to_string());return
+            }
         }
     }else{None};
     let session_key = state.inner.lock().expect("state").colab_session_key.clone();
@@ -196,6 +211,12 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
         } else if state.no_colab.load(std::sync::atomic::Ordering::SeqCst){
             rewrite_upstream_auth(&initial_buf,"fixture")
         } else {
+            if kind == ProxyKind::Llm
+                && intent == RequestIntent::Inference
+                && try_auto_failover(&state, &mut client, &mut initial_buf, privacy_local_only)
+            {
+                return;
+            }
             write_503(&mut client,r#"{"error":"No authenticated upstream"}"#);return
         }
     } else {
@@ -226,7 +247,95 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             );
         }
         Err(_) => {
+            if kind == ProxyKind::Llm
+                && intent == RequestIntent::Inference
+                && try_auto_failover(&state, &mut client, &mut initial_buf, privacy_local_only)
+            {
+                return;
+            }
             write_503(&mut client,r#"{"status":"unavailable"}"#);
+        }
+    }
+}
+
+fn try_auto_failover(
+    state: &Arc<SharedState>,
+    client: &mut TcpStream,
+    initial_buf: &mut Vec<u8>,
+    privacy_local_only: bool,
+) -> bool {
+    let Some(target) = crate::engines::select_failover(state, privacy_local_only) else {
+        return false;
+    };
+    let Some(hdr_end) = find_header_end(initial_buf) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&initial_buf[..hdr_end]).into_owned();
+    let content_len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_len > 8 * 1024 * 1024 {
+        return false;
+    }
+    let needed = hdr_end + content_len;
+    if initial_buf.len() < needed {
+        let mut extra = vec![0u8; needed - initial_buf.len()];
+        let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+        if client.read_exact(&mut extra).is_err() {
+            return false;
+        }
+        let _ = client.set_read_timeout(None);
+        initial_buf.extend_from_slice(&extra);
+    }
+    let body_bytes = &initial_buf[hdr_end..needed.min(initial_buf.len())];
+    match target {
+        crate::engines::BackendTarget::MacLocal { port, model } => {
+            let rewritten = crate::engines::rewrite_json_model_in_request(&initial_buf[..needed.min(initial_buf.len())], &model);
+            let fwd = rewrite_upstream_auth(&rewritten, "local");
+            let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+            let Ok(mut upstream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+                return false;
+            };
+            let _ = upstream.set_nodelay(true);
+            let _ = upstream.set_read_timeout(Some(Duration::from_secs(300)));
+            if upstream.write_all(&fwd).is_err() {
+                return false;
+            }
+            let mut resp_buf = Vec::new();
+            let _ = upstream.take(16 * 1024 * 1024).read_to_end(&mut resp_buf);
+            let resp_with_hdr = if let Some(split) = find_header_end(&resp_buf) {
+                let mut out = resp_buf[..split - 2].to_vec();
+                out.extend_from_slice(b"X-Koino-Backend: mac_local\r\n\r\n");
+                out.extend_from_slice(&resp_buf[split..]);
+                out
+            } else {
+                resp_buf
+            };
+            let _ = client.write_all(&resp_with_hdr);
+            let _ = client.flush();
+            state.push_log(&format!("Smart Router failover -> mac_local ({model} on :{port})"));
+            true
+        }
+        crate::engines::BackendTarget::PersonalGpu { url, model } => {
+            let key = crate::config::read_local_secret(&state.data_dir, "personal_gpu_key");
+            if crate::engines::forward_fallback_via_curl(&state.data_dir, client, &url, key.as_deref(), &model, body_bytes, "personal_gpu").is_ok() {
+                state.push_log(&format!("Smart Router failover -> personal_gpu ({model})"));
+                true
+            } else {
+                false
+            }
+        }
+        crate::engines::BackendTarget::ExternalApi { url, model } => {
+            let key = crate::config::read_local_secret(&state.data_dir, "external_api_key");
+            if crate::engines::forward_fallback_via_curl(&state.data_dir, client, &url, key.as_deref(), &model, body_bytes, "external_api").is_ok() {
+                state.push_log(&format!("Smart Router failover -> external_api ({model})"));
+                true
+            } else {
+                false
+            }
         }
     }
 }
