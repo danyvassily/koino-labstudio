@@ -49,3 +49,7 @@ Le journal JSONL est append-only et lisible après interruption. Il ne contient 
 ### 08 · isolate concurrent requests and age priority tickets
 
 Les limites par client et le vieillissement des priorités s’appliquent aux requêtes en attente. Le serveur fixe un contexte par slot et un total multiplié par le nombre de slots. Aucune conversation n’est fusionnée. Concurrence et ordre validés hors ligne.
+
+### 09 · persist account deltas and enforce explicit GPU limits
+
+Le suivi s’appuie sur les variations du solde communiqué par Colab. Une attribution par modèle n’est proposée que pour une seule session. Le débit sert aux durées estimées. Les seuils de 50, 75, 90 et 100 % sont persistés. Validation du changement de jour et de mois en simulation.

@@ -18,6 +18,7 @@ import sys
 import tarfile
 import time
 import urllib.request
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -61,7 +62,7 @@ def probe_gpu():
 def _request_with_optional_hf_auth(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": "koino-labstudio/1.0"})
     hf_tok = os.environ.get("HF_TOKEN", "").strip()
-    if hf_tok and "huggingface.co" in url:
+    if hf_tok and urllib.parse.urlparse(url).hostname=="huggingface.co":
         req.add_header("Authorization", f"Bearer {hf_tok}")
     return req
 

@@ -48,6 +48,10 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
             let _=std::fs::write(state.data_dir.join("cancel-bench"),b"1");
             write_json(&mut stream,202,"Accepted","{}")
         },
+        ("POST","/lab/policy")=>match crate::cost::set_policy(&state,&serde_json::from_str(&body).unwrap_or_default()){
+            Ok(v)=>write_json(&mut stream,200,"OK",&v.to_string()),
+            Err(e)=>write_json(&mut stream,400,"Bad Request",&serde_json::json!({"error":e}).to_string())
+        },
         ("GET","/lab") => write_json(&mut stream,200,"OK",&crate::lab::snapshot(&state).to_string()),
         ("GET", "/status") => {
             connectors::refresh_connectors(&state);

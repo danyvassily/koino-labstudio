@@ -30,11 +30,11 @@ pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f
 pub struct Lab{
     pub line:Mutex<Line>,pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
     pub benching:AtomicBool,pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
-    pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
+    pub units:Mutex<Value>,pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
 }
 fn read<T:serde::de::DeserializeOwned>(dir:&Path,name:&str)->Option<T>{serde_json::from_slice(&fs::read(dir.join(name)).ok()?).ok()}
 impl Lab{
-    pub fn new(dir:&Path)->Self{Self{line:Mutex::new(Line::default()),history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
+    pub fn new(dir:&Path)->Self{Self{units:Mutex::new(crate::cost::new(dir)),line:Mutex::new(Line::default()),history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
     pub fn busy(&self)->bool{self.benching.load(SeqCst)||self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
 }
 pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into()}
@@ -124,6 +124,9 @@ pub fn recover(s:&Arc<SharedState>){
 pub fn allowed(s:&SharedState,wake:bool)->bool{
     let p=s.lab.policy.lock().unwrap().clone();
     if s.config.read().unwrap().execution_mode=="mac_local"{return true}
+    let mut budget=p.clone();
+    if s.lab.lease.lock().unwrap().is_none(){budget.session_cu=0.}
+    if crate::cost::cap(&budget,&s.lab.units.lock().unwrap())>=1.{return false}
     if wake&&(!p.allow_wake||p.session_cu<=0.){return false}
     let lease=s.lab.lease.lock().unwrap().clone();let g=s.inner.lock().unwrap();
     if let Some(l)=lease{
@@ -139,7 +142,7 @@ pub fn snapshot(s:&SharedState)->Value{
     let recent=s.lab.history.lock().unwrap().clone();
     let ctx=s.config.read().unwrap().context_length;
     let summary=crate::context::summary(recent.iter().find(|r|r["channel"]=="text"),ctx as u64);
-    json!({"clients":s.lab.line.lock().unwrap().clients.clone(),"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
+    json!({"cost":s.lab.units.lock().unwrap().clone(),"clients":s.lab.line.lock().unwrap().clients.clone(),"context":summary,"recent":recent,"phase":if s.lab.active.load(SeqCst)>0{"generating"}else{&phase},"policy":policy,"owned":lease.is_some_and(|l|l.owned),"waiting":s.lab.pending.load(SeqCst),"active":s.lab.active.load(SeqCst),"hardware":s.lab.hw.lock().unwrap().clone(),"uptime":s.lab.started.elapsed().as_secs()})
 }
 
 

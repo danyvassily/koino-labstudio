@@ -243,10 +243,7 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>, fetch_live_usage: bool) -
     let launchd_installed = is_launchd_autostart_installed();
 
     let claude_mcp_ready = claude_bin.as_ref().is_some_and(|bin| {
-        Command::new(bin)
-            .env("PATH", augmented_path())
-            .args(["mcp", "list"])
-            .output()
+        crate::lab::run(Command::new(bin).env("PATH",augmented_path()).args(["mcp","list"]),6)
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).contains("colab-mcp"))
             .unwrap_or(false)
@@ -267,9 +264,7 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>, fetch_live_usage: bool) -
 
         // Only query `colab usage` & `colab sessions` when explicitly requested and private file OAuth exists.
         if fetch_live_usage && !no_colab && google_authenticated {
-            if let Ok(usage) = colab_command(bin, &state.data_dir)
-                .arg("usage")
-                .output()
+            if let Ok(usage) = crate::lab::run(colab_command(bin,&state.data_dir).arg("usage"),25)
             {
                 let txt = format!(
                     "{}\n{}",
@@ -279,6 +274,7 @@ pub fn inspect_prerequisites(state: &Arc<SharedState>, fetch_live_usage: bool) -
                 if usage.status.success() && txt.contains("Current balance") {
                     google_authenticated = true;
                     parse_colab_usage(&txt, state);
+                    crate::cost::sample(state);
                 } else if txt.to_ascii_lowercase().contains("login") || txt.to_ascii_lowercase().contains("unauthorized") {
                     google_authenticated = false;
                 }
@@ -1166,6 +1162,9 @@ pub fn stop_runtime(state:Arc<SharedState>){
     crate::lab::phase(&state,"stopping");
     state.inner.lock().unwrap().state=ServerState::Stopping;
     if let Some(pid)=state.tunnel_child_pid.lock().unwrap().take(){let _=Command::new("/bin/kill").args(["-TERM",&pid.to_string()]).status();}
+    if lease.is_some() && let Some(bin)=find_binary("colab") && let Ok(o)=crate::lab::run(colab_command(&bin,&state.data_dir).arg("usage"),15) && o.status.success(){
+        parse_colab_usage(&String::from_utf8_lossy(&o.stdout),&state);crate::cost::sample(&state)
+    }
     let result=if let Some(l)=lease{crate::lab::close(&state,&l.name)}else if local{Ok(true)}else{Err("No assignment proof".into())};
     let mut g=state.inner.lock().unwrap();g.llm_online=false;g.tts_online=false;g.colab_session_key=None;
     match result{
@@ -1231,8 +1230,9 @@ pub fn spawn_background_monitor(state: Arc<SharedState>) {
                     stop_runtime(Arc::clone(&state));
                 }
             }
-            if st == ServerState::Running || tick % 3 == 0 {
-                inspect_prerequisites(&state, st == ServerState::Running);
+            if st==ServerState::Starting && !crate::lab::allowed(&state,false) && state.lab.policy.lock().unwrap().stop_at_limit{state.lab.cancel.store(true,Ordering::SeqCst);}
+            if st == ServerState::Running || st==ServerState::Starting || tick % 3 == 0 {
+                let live=st==ServerState::Running||st==ServerState::Starting||state.lab.lease.lock().unwrap().is_some();inspect_prerequisites(&state, live);
             }
         }
     });

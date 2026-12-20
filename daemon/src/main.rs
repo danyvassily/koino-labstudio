@@ -1,6 +1,7 @@
 mod colab_runtime;
 mod config;
 mod lab;
+mod cost;
 mod bench;
 mod context;
 mod connectors;
