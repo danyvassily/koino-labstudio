@@ -37,6 +37,7 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 write_json(&mut stream,200,"OK",&v.to_string())
             }else{write_json(&mut stream,409,"Conflict",r#"{"error":"Preview disabled, invalid or already managed"}"#)}
         },
+        ("GET","/lab/engines")=>write_json(&mut stream,200,"OK",&crate::engines::probe(&state,&query_param(query,"name").unwrap_or_default()).to_string()),
         ("GET","/lab/benchmark")=>write_json(&mut stream,200,"OK",&crate::bench::summary(&state).to_string()),
         ("POST","/lab/benchmark")=>{
             match crate::bench::start(&state,&serde_json::from_str(&body).unwrap_or_default()){

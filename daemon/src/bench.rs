@@ -40,7 +40,7 @@ pub fn start(s:&Arc<SharedState>,body:&Value)->Result<Value,String>{
     let id=config::random_hex_token(8);
     let script=s.data_dir.join("benchmark.py");
     lab::save(&script,include_bytes!("bootstrap/benchmark.py")).map_err(|e|e.to_string())?;
-    let args=json!({"model":cfg.model_alias,"engine":if remote{"llama.cpp"}else{"ollama"},"profile":p.profile,
+    let args=json!({"model":cfg.model_alias,"engine":crate::engines::active(s).id(),"profile":p.profile,
         "id":id,"seconds":seconds,"clients":clients,"contexts":contexts,"repeats":repeats,
         "hardware":s.lab.hw.lock().unwrap().clone(),"port":cfg.llm_listen_port});
     let py=crate::colab_runtime::find_binary("python3").ok_or("Missing python3")?;

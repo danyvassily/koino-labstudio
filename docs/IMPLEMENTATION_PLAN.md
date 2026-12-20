@@ -53,3 +53,7 @@ Les limites par client et le vieillissement des priorités s’appliquent aux re
 ### 09 · persist account deltas and enforce explicit GPU limits
 
 Le suivi s’appuie sur les variations du solde communiqué par Colab. Une attribution par modèle n’est proposée que pour une seule session. Le débit sert aux durées estimées. Les seuils de 50, 75, 90 et 100 % sont persistés. Validation du changement de jour et de mois en simulation.
+
+### 10 · declare inference capabilities and probe local OpenAI adapters
+
+llama.cpp et Ollama restent pilotés. Les sondes MLX et vLLM interrogent uniquement les ports locaux 8080 et 8000, sans installation ni lancement de ces moteurs. Le test vérifie la séparation des modes gérés.

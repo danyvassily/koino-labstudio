@@ -3,6 +3,7 @@ mod config;
 mod lab;
 mod cost;
 mod bench;
+mod engines;
 mod context;
 mod connectors;
 mod control;
