@@ -775,4 +775,89 @@ mod tests {
         assert!(raw.contains("FAILOVER_OK"), "got: {raw}");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn proxy_reuses_keepalive_upstream_connection_across_requests() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = Arc::clone(&accepted);
+
+        let srv = thread::spawn(move || {
+            let Ok((stream, _)) = upstream.accept() else { return };
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            for idx in 0..2 {
+                let mut line = String::new();
+                let mut cl = 0usize;
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        cl = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                if cl > 0 {
+                    let mut body = vec![0u8; cl];
+                    let _ = reader.read_exact(&mut body);
+                }
+                if idx == 0 {
+                    let b = r#"{"choices":[{"message":{"role":"assistant","content":"KA1"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+                    let r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{b}",
+                        b.len()
+                    );
+                    let _ = writer.write_all(r.as_bytes());
+                } else {
+                    let c1 = "data: {\"choices\":[{\"delta\":{\"content\":\"KA2\"}}]}\n\n";
+                    let c2 = "data: [DONE]\n\n";
+                    let r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{:x}\r\n{c1}\r\n{:x}\r\n{c2}\r\n0\r\n\r\n",
+                        c1.len(),
+                        c2.len()
+                    );
+                    let _ = writer.write_all(r.as_bytes());
+                }
+                let _ = writer.flush();
+            }
+        });
+
+        let (st, dir) = isolated_state("keepalive");
+        st.config.write().unwrap().llm_upstream_port = up_port;
+        st.inner.lock().unwrap().state = state::ServerState::Running;
+        st.inner.lock().unwrap().colab_session_key = Some("sess-ka".into());
+        let listen_port = proxy::spawn_proxy_listener(Arc::clone(&st), ProxyKind::Llm).unwrap();
+
+        let send = |body: &str| -> String {
+            let req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{listen_port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                st.gateway_key,
+                body.len()
+            );
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", listen_port)).unwrap();
+            c.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        let r1 = send(r#"{"model":"m","messages":[{"role":"user","content":"1"}]}"#);
+        let r2 = send(r#"{"model":"m","stream":true,"messages":[{"role":"user","content":"2"}]}"#);
+        let _ = srv.join();
+        assert!(r1.contains("KA1"), "r1={r1}");
+        assert!(r2.contains("KA2"), "r2={r2}");
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "expected 1 reused TCP socket");
+        proxy::clear_upstream_pool();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -25,3 +25,10 @@
 
 ## 1.0.0 — 2026-12-17
 - Initial public MIT release of KOINO labstudio (SwiftUI + Rust + Python Colab bootstrap).
+
+### Performance & Low-Latency Pipeline (v2.1 update)
+- **HTTP/1.1 Keep-Alive upstream pool** (`daemon/src/proxy.rs`): reuses warm SSH tunnel sockets across sequential Hermes turns (45s TTL, max 4 idle per port, safe single retry on stale EOF before byte 0, cleared on `stop_runtime`/`reconnect`).
+- **Priority SSE delivery**: writes & flushes bytes to Hermes before parsing JSON telemetry; keeps `TCP_NODELAY` on both client and upstream sockets.
+- **Instant `Condvar` admission wakeup** (`daemon/src/lab.rs`): wakes queued Hermes requests immediately on slot release or phase change instead of polling every 40 ms.
+- **SSH tunnel transport tuning** (`daemon/src/colab_runtime.rs`, `PerformanceView.swift`): `Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com`, `ServerAliveInterval=15`, `TCPKeepAlive=yes`, and configurable `ssh_compression` (default `true`).
+- **`llama-server` tuning** (`autotune.py`, `koino_colab_server.py`): prefers `q8_0` KV cache + `-fa on` for `FAST` and `AUTO` (`ctx >= 8192`), adds `-b 2048 -ub 1024/2048` and `-ngl 999` (with `--fit off` in `FAST` when `full_gpu`), extends `--cache-reuse 256` to non-hybrid `MoE`, sets `--slot-prompt-similarity 0.5`, and bumps `--cache-ram` to `1024`.

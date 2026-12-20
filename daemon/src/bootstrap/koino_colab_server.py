@@ -277,7 +277,7 @@ def start_servers():
         "--jinja",
         "--no-context-shift",
         *tuned,
-        "--fit", "on",
+        "--fit", "off" if tuning.get("profile") == "FAST" and tuning.get("full_gpu") is True else "on",
         "--metrics",
     ]
     if SESSION_KEY_FILE.exists():

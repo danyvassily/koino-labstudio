@@ -440,6 +440,7 @@ private var cache: some View {
             Stepper(tr("File d’attente", "Queue") + " · \(Int(draft.number("queue") ?? 8))",value: setting("queue",8),in: 1...64)
             Stepper(tr("Limite par client", "Client limit") + " · \(Int(draft.number("per_client") ?? 2))",value: setting("per_client",2),in: 1...8)
             Stepper(tr("Attente maximale","Maximum wait") + " · \(Int(draft.number("wait_s") ?? 600)) s", value: setting("wait_s",600), in: 5...3600,step: 5)
+            Toggle(tr("Compression SSH (-C) pour les longs prompts Hermès", "SSH compression (-C) for long Hermes prompts"),isOn: setting("ssh_compression",true))
             Toggle(tr("Décodage spéculatif expérimental","Experimental speculative decoding"),isOn: setting("speculative",false))
             Toggle(tr("Autoriser le routage sur demande","Allow routing by explicit request"),isOn: setting("router",false))
             Toggle(tr("Autoriser les aperçus de compression du contexte","Allow context compression previews"),isOn: setting("compression",false))

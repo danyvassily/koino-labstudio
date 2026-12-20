@@ -1,10 +1,88 @@
 use crate::json_util::parse_json;
 use crate::state::SharedState;
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const POOL_MAX_IDLE_PER_PORT: usize = 4;
+const POOL_IDLE_TTL: Duration = Duration::from_secs(45);
+
+fn upstream_pool() -> &'static Mutex<HashMap<u16, Vec<(TcpStream, Instant)>>> {
+    static POOL: OnceLock<Mutex<HashMap<u16, Vec<(TcpStream, Instant)>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn clear_upstream_pool() {
+    if let Ok(mut map) = upstream_pool().lock() {
+        map.clear();
+    }
+}
+
+fn checkout_upstream(port: u16) -> Option<TcpStream> {
+    loop {
+        let candidate = {
+            let mut map = upstream_pool().lock().ok()?;
+            map.get_mut(&port).and_then(|v| v.pop())
+        }?;
+        let (stream, stored_at) = candidate;
+        if stored_at.elapsed() >= POOL_IDLE_TTL {
+            let _ = stream.shutdown(Shutdown::Both);
+            continue;
+        }
+        let _ = stream.set_nonblocking(true);
+        let alive = matches!(stream.peek(&mut [0u8; 1]), Err(ref e) if e.kind() == ErrorKind::WouldBlock);
+        let _ = stream.set_nonblocking(false);
+        if alive {
+            let _ = stream.set_nodelay(true);
+            return Some(stream);
+        }
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn checkin_upstream(port: u16, stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    if let Ok(mut map) = upstream_pool().lock() {
+        let list = map.entry(port).or_default();
+        list.retain(|(_, ts)| ts.elapsed() < POOL_IDLE_TTL);
+        if list.len() < POOL_MAX_IDLE_PER_PORT {
+            list.push((stream, Instant::now()));
+        } else {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn can_keep_alive_request(initial_buf: &[u8]) -> Option<usize> {
+    let hdr_end = find_header_end(initial_buf)?;
+    let head = String::from_utf8_lossy(&initial_buf[..hdr_end]);
+    let mut lines = head.split("\r\n");
+    let first = lines.next()?;
+    if !first.contains("HTTP/1.1") {
+        return None;
+    }
+    let mut content_len: usize = 0;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("transfer-encoding") {
+                return None;
+            }
+            if key.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse::<usize>().ok()?;
+            }
+        }
+    }
+    if content_len > 8 * 1024 * 1024 {
+        return None;
+    }
+    Some(hdr_end + content_len)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProxyKind {
@@ -205,11 +283,11 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
         }
     }else{None};
     let session_key = state.inner.lock().expect("state").colab_session_key.clone();
-    let forward_buf = if !local {
-        if let Some(ref sk) = session_key {
-            rewrite_upstream_auth(&initial_buf, sk)
-        } else if state.no_colab.load(std::sync::atomic::Ordering::SeqCst){
-            rewrite_upstream_auth(&initial_buf,"fixture")
+    let auth_bearer = if !local {
+        if let Some(sk) = session_key {
+            sk
+        } else if state.no_colab.load(std::sync::atomic::Ordering::SeqCst) {
+            "fixture".to_string()
         } else {
             if kind == ProxyKind::Llm
                 && intent == RequestIntent::Inference
@@ -217,17 +295,55 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             {
                 return;
             }
-            write_503(&mut client,r#"{"error":"No authenticated upstream"}"#);return
+            write_503(&mut client, r#"{"error":"No authenticated upstream"}"#);
+            return;
         }
     } else {
-        rewrite_upstream_auth(&initial_buf,"local")
+        "local".to_string()
     };
 
-    let dialing=Instant::now();
+    let dialing = Instant::now();
+    if let Some(needed) = can_keep_alive_request(&initial_buf) {
+        if initial_buf.len() < needed {
+            let mut extra = vec![0u8; needed - initial_buf.len()];
+            let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+            if client.read_exact(&mut extra).is_err() {
+                let _ = client.shutdown(Shutdown::Both);
+                return;
+            }
+            let _ = client.set_read_timeout(None);
+            initial_buf.extend_from_slice(&extra);
+        }
+        let forward_buf = rewrite_upstream_auth_with_mode(&initial_buf[..needed], &auth_bearer, true);
+        let ok = pipe_keepalive(
+            &mut client,
+            upstream_port,
+            upstream_addr,
+            &forward_buf,
+            Arc::clone(&state),
+            intent == RequestIntent::Inference,
+            channel,
+            &client_name,
+            &endpoint,
+            [received, admission, dialing],
+        );
+        if !ok {
+            if kind == ProxyKind::Llm
+                && intent == RequestIntent::Inference
+                && try_auto_failover(&state, &mut client, &mut initial_buf, privacy_local_only)
+            {
+                return;
+            }
+            write_503(&mut client, r#"{"status":"unavailable"}"#);
+        }
+        return;
+    }
+
+    let forward_buf = rewrite_upstream_auth_with_mode(&initial_buf, &auth_bearer, false);
     match TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
         Ok(mut upstream) => {
-            let _=upstream.set_nodelay(true);
-            let _=upstream.set_read_timeout(Some(Duration::from_secs(1200)));
+            let _ = upstream.set_nodelay(true);
+            let _ = upstream.set_read_timeout(Some(Duration::from_secs(1200)));
             if intent == RequestIntent::Inference {
                 state.touch_activity();
             }
@@ -243,7 +359,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
                 channel,
                 &client_name,
                 &endpoint,
-                [received,admission,dialing],
+                [received, admission, dialing],
             );
         }
         Err(_) => {
@@ -253,7 +369,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             {
                 return;
             }
-            write_503(&mut client,r#"{"status":"unavailable"}"#);
+            write_503(&mut client, r#"{"status":"unavailable"}"#);
         }
     }
 }
@@ -341,6 +457,10 @@ fn try_auto_failover(
 }
 
 pub(crate) fn rewrite_upstream_auth(raw: &[u8], session_key: &str) -> Vec<u8> {
+    rewrite_upstream_auth_with_mode(raw, session_key, false)
+}
+
+pub(crate) fn rewrite_upstream_auth_with_mode(raw: &[u8], session_key: &str, keep_alive: bool) -> Vec<u8> {
     let Some(hdr_end) = find_header_end(raw) else {
         return raw.to_vec();
     };
@@ -351,16 +471,21 @@ pub(crate) fn rewrite_upstream_auth(raw: &[u8], session_key: &str) -> Vec<u8> {
         if line.is_empty() {
             continue;
         }
-        if line.to_ascii_lowercase().starts_with("authorization:") {
+        let low = line.to_ascii_lowercase();
+        if low.starts_with("authorization:") {
             lines.push(format!("Authorization: Bearer {session_key}"));
             replaced = true;
-        } else if line.to_ascii_lowercase().starts_with("connection:") {
+        } else if low.starts_with("connection:") || low.starts_with("keep-alive:") {
             continue;
         } else {
             lines.push(line.to_string());
         }
     }
-    lines.push("Connection: close".to_string());
+    lines.push(if keep_alive {
+        "Connection: keep-alive".to_string()
+    } else {
+        "Connection: close".to_string()
+    });
     if !replaced && !lines.is_empty() {
         lines.push(format!("Authorization: Bearer {session_key}"));
     }
@@ -466,6 +591,7 @@ struct ResponseTokenInspector {
     prompt_tokens: u64,
     completion_tokens: u64,
     predicted_per_second_tenths: u64,
+    upstream_wants_close: bool,
     response_complete: bool,
 }
 
@@ -486,6 +612,7 @@ impl ResponseTokenInspector {
             prompt_tokens: 0,
             completion_tokens: 0,
             predicted_per_second_tenths: 0,
+            upstream_wants_close: false,
             response_complete: false,
         }
     }
@@ -528,6 +655,10 @@ impl ResponseTokenInspector {
                     && let Ok(len) = val.parse::<usize>()
                 {
                     self.content_length = Some(len);
+                } else if key.eq_ignore_ascii_case("connection")
+                    && val.to_ascii_lowercase().contains("close")
+                {
+                    self.upstream_wants_close = true;
                 }
             }
         }
@@ -664,6 +795,142 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pipe_keepalive(
+    client: &mut TcpStream,
+    upstream_port: u16,
+    upstream_addr: SocketAddr,
+    forward_buf: &[u8],
+    state: Arc<SharedState>,
+    track_inference: bool,
+    channel: &str,
+    client_name: &str,
+    endpoint: &str,
+    stages: [Instant; 3],
+) -> bool {
+    let mut from_pool = true;
+    let mut upstream = match checkout_upstream(upstream_port) {
+        Some(s) => s,
+        None => {
+            from_pool = false;
+            match TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            }
+        }
+    };
+
+    for attempt in 0..2 {
+        let _ = upstream.set_nodelay(true);
+        let _ = upstream.set_read_timeout(Some(Duration::from_secs(1200)));
+        if upstream.write_all(forward_buf).is_err() {
+            let _ = upstream.shutdown(Shutdown::Both);
+            if from_pool && attempt == 0 {
+                from_pool = false;
+                if let Ok(fresh) = TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
+                    upstream = fresh;
+                    continue;
+                }
+            }
+            return false;
+        }
+        if track_inference {
+            state.touch_activity();
+        }
+
+        let mut buf = [0u8; 4096];
+        let mut first_bytes_read = false;
+        let mut retry_fresh = false;
+        let mut inspector = ResponseTokenInspector::new();
+        inspector.stages = stages;
+        let mut guard_opt = if track_inference {
+            let mut guard = ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, endpoint);
+            guard.inspector.stages = stages;
+            Some(guard)
+        } else {
+            None
+        };
+        let mut reusable = false;
+
+        loop {
+            match upstream.read(&mut buf) {
+                Ok(0) => {
+                    if !first_bytes_read && from_pool && attempt == 0 {
+                        retry_fresh = true;
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    first_bytes_read = true;
+                    // Deliver bytes to Hermes BEFORE running JSON telemetry parsing/mutex work.
+                    if client.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    let _ = client.flush();
+                    let done = if let Some(ref mut g) = guard_opt {
+                        g.inspector.feed(&buf[..n], &state);
+                        if g.inspector.response_complete {
+                            reusable = !g.inspector.upstream_wants_close
+                                && ((g.inspector.is_chunked && g.inspector.chunks.is_empty())
+                                    || g.inspector
+                                        .content_length
+                                        .is_some_and(|cl| g.inspector.body_bytes_seen == cl));
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        inspector.feed(&buf[..n], &state);
+                        if inspector.response_complete {
+                            reusable = !inspector.upstream_wants_close
+                                && ((inspector.is_chunked && inspector.chunks.is_empty())
+                                    || inspector
+                                        .content_length
+                                        .is_some_and(|cl| inspector.body_bytes_seen == cl));
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if done {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        if retry_fresh {
+            if let Some(mut g) = guard_opt {
+                g.complete();
+            }
+            let _ = upstream.shutdown(Shutdown::Both);
+            from_pool = false;
+            if let Ok(fresh) = TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(2)) {
+                upstream = fresh;
+                continue;
+            }
+            return false;
+        }
+
+        if let Some(mut g) = guard_opt {
+            g.complete();
+        }
+        if reusable {
+            checkin_upstream(upstream_port, upstream);
+        } else {
+            let _ = upstream.shutdown(Shutdown::Both);
+        }
+        let _ = client.shutdown(Shutdown::Both);
+        if track_inference {
+            state.touch_activity();
+        }
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pipe_bidirectional(
     mut client: TcpStream,
     mut upstream: TcpStream,
@@ -699,17 +966,16 @@ fn pipe_bidirectional(
         match upstream_r.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if let Some(ref mut g) = guard_opt {
-                    g.inspector.feed(&buf[..n], &state);
-                }
+                // Deliver bytes to Hermes BEFORE running JSON telemetry parsing/mutex work.
                 if client_w.write_all(&buf[..n]).is_err() {
                     break;
                 }
                 let _ = client_w.flush();
-                if let Some(ref mut g) = guard_opt
-                    && g.inspector.response_complete
-                {
-                    g.complete();
+                if let Some(ref mut g) = guard_opt {
+                    g.inspector.feed(&buf[..n], &state);
+                    if g.inspector.response_complete {
+                        g.complete();
+                    }
                 }
             }
             Err(_) => break,

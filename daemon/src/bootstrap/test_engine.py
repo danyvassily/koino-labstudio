@@ -101,3 +101,33 @@ class Robustness(unittest.TestCase):
         with patch.object(server.urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(manifest).encode())):
             with self.assertRaisesRegex(RuntimeError,'Incomplete'):
                 server.resolve_hf_downloads('org/repo','auto')
+
+    def test_low_latency_kv_batch_and_ngl_tuning(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta=a.inspect([fake(d)])
+            flags='--flash-attn --batch-size --ubatch-size --n-gpu-layers --cache-reuse --slot-prompt-similarity --cache-ram'
+            args_t4,plan_t4=a.plan(meta,dict(gpu='Tesla T4',free_mib=15000,free_ram_mib=12000),8192,False,dict(profile='AUTO',slots=1),flags)
+            self.assertEqual(plan_t4['kv'],'q8_0')
+            self.assertEqual(plan_t4['flash'],'on')
+            self.assertEqual(plan_t4['batch'],2048)
+            self.assertEqual(plan_t4['ubatch'],1024)
+            self.assertTrue(plan_t4['full_gpu'])
+            self.assertIn('-ngl',args_t4)
+            self.assertIn('999',args_t4)
+
+            args_l4,plan_l4=a.plan(meta,dict(gpu='NVIDIA L4',free_mib=23000,free_ram_mib=24000),4096,False,dict(profile='FAST',slots=1),flags)
+            self.assertEqual(plan_l4['kv'],'q8_0')
+            self.assertEqual(plan_l4['ubatch'],2048)
+            self.assertIn('-fa',args_l4)
+
+    def test_cache_reuse_extends_to_moe_and_skips_hybrid(self):
+        flags='--cache-reuse --slot-prompt-similarity --cache-ram'
+        args_dense,_=a.features(dict(kind='dense'),flags,{})
+        args_moe,_=a.features(dict(kind='MoE'),flags,{})
+        args_hybrid,_=a.features(dict(kind='hybrid dense'),flags,{})
+        self.assertIn('--cache-reuse',args_dense)
+        self.assertIn('--cache-reuse',args_moe)
+        self.assertNotIn('--cache-reuse',args_hybrid)
+        self.assertIn('--slot-prompt-similarity',args_dense)
+        self.assertIn('0.5',args_dense)
+        self.assertIn('1024',args_dense)

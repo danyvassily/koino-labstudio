@@ -20,7 +20,7 @@ pub struct Policy{
     pub daily_cu:f64,pub monthly_cu:f64,pub allow_wake:bool,pub stop_at_limit:bool,
     pub profile:String,pub slots:usize,pub thinking:String,pub speculative:bool,
     pub cache_gb:u64,pub router:bool,pub kv:String,pub flash:String,pub engram:String,
-    pub per_client:usize,pub compression:bool,pub spec_verdict:std::collections::BTreeMap<String,String>,
+    pub per_client:usize,pub compression:bool,pub ssh_compression:bool,pub spec_verdict:std::collections::BTreeMap<String,String>,
     pub auto_failover:bool,pub fallback_order:Vec<String>,
     pub mac_local_model:String,
     pub personal_gpu_url:String,pub personal_gpu_model:String,
@@ -30,22 +30,22 @@ pub fn default_fallback_order()->Vec<String>{
     vec!["colab".into(),"mac_local".into(),"personal_gpu".into(),"external_api".into()]
 }
 impl Default for Policy{
-    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false,spec_verdict:Default::default(),auto_failover:false,fallback_order:default_fallback_order(),mac_local_model:String::new(),personal_gpu_url:String::new(),personal_gpu_model:String::new(),allow_external_fallback:false,external_api_url:String::new(),external_api_model:String::new()}}
+    fn default()->Self{Self{queue:8,wait_s:600,max_minutes:120,session_cu:0.,daily_cu:0.,monthly_cu:0.,allow_wake:false,stop_at_limit:true,profile:"AUTO".into(),slots:1,thinking:"AUTO".into(),speculative:false,cache_gb:64,router:false,kv:"auto".into(),flash:"auto".into(),engram:"auto".into(),per_client:2,compression:false,ssh_compression:true,spec_verdict:Default::default(),auto_failover:false,fallback_order:default_fallback_order(),mac_local_model:String::new(),personal_gpu_url:String::new(),personal_gpu_model:String::new(),allow_external_fallback:false,external_api_url:String::new(),external_api_model:String::new()}}
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Lease{pub name:String,pub endpoint:String,pub since:u64,pub balance:f64,pub owned:bool}
 pub struct Lab{
-    pub line:Mutex<Line>,pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
+    pub line:Mutex<Line>,pub wake_cv:std::sync::Condvar,pub op:Mutex<()>,pub policy:Mutex<Policy>,pub phase:Mutex<String>,pub pending:AtomicUsize,
     pub benching:AtomicBool,pub waking:AtomicBool,pub cancel:AtomicBool,pub lease:Mutex<Option<Lease>>,pub hw:Mutex<Value>,
     pub units:Mutex<Value>,pub history:Mutex<std::collections::VecDeque<Value>>,pub started:Instant,pub active:AtomicUsize
 }
 fn read<T:serde::de::DeserializeOwned>(dir:&Path,name:&str)->Option<T>{serde_json::from_slice(&fs::read(dir.join(name)).ok()?).ok()}
 impl Lab{
-    pub fn new(dir:&Path)->Self{Self{units:Mutex::new(crate::cost::new(dir)),line:Mutex::new(Line::default()),history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
+    pub fn new(dir:&Path)->Self{Self{units:Mutex::new(crate::cost::new(dir)),line:Mutex::new(Line::default()),wake_cv:std::sync::Condvar::new(),history:Mutex::new(Default::default()),op:Mutex::new(()),policy:Mutex::new(read(dir,"policy.json").unwrap_or_default()),phase:Mutex::new("unknown".into()),pending:0.into(),benching:false.into(),waking:false.into(),cancel:false.into(),lease:Mutex::new(read(dir,"lease.json")),hw:Mutex::new(Value::Null),started:Instant::now(),active:0.into()}}
     pub fn busy(&self)->bool{self.benching.load(SeqCst)||self.active.load(SeqCst)>0||self.pending.load(SeqCst)>0||self.waking.load(SeqCst)}
 }
-pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into()}
-pub fn error(s:&SharedState,msg:&str){phase(s,"error");let mut g=s.inner.lock().unwrap();g.last_error=Some(crate::state::sanitize_text(msg));g.state=ServerState::Error}
+pub fn phase(s:&SharedState,p:&str){*s.lab.phase.lock().unwrap()=p.into();s.lab.wake_cv.notify_all()}
+pub fn error(s:&SharedState,msg:&str){phase(s,"error");let mut g=s.inner.lock().unwrap();g.last_error=Some(crate::state::sanitize_text(msg));g.state=ServerState::Error;drop(g);s.lab.wake_cv.notify_all()}
 pub fn run(cmd:&mut Command,secs:u64)->std::io::Result<Output>{
     let child=cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     wait(child,secs,None)
@@ -197,6 +197,8 @@ impl Drop for Permit{
         if let Some(n)=line.clients.get_mut(&self.1){*n-=1;if *n==0{line.clients.remove(&self.1);}}
         s.touch_activity();
         s.lab.active.fetch_sub(1,SeqCst);
+        drop(line);
+        s.lab.wake_cv.notify_all();
     }
 }
 pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:bool)->Result<Permit,&'static str>{
@@ -230,7 +232,8 @@ pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:b
                 }
             }else if matches!(mode,ServerState::Stopping|ServerState::Error){return Err("runtime unavailable")}
             if start.elapsed().as_secs()>=p.wait_s{return Err("queue timeout")}
-            thread::sleep(Duration::from_millis(40))
+            let line=s.lab.line.lock().unwrap();
+            let _=s.lab.wake_cv.wait_timeout(line,Duration::from_millis(40));
         }
     })();
     let _=socket.set_read_timeout(None);

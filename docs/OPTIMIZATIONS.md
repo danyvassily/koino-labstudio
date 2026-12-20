@@ -39,3 +39,15 @@ Le tunnel SSH reste ouvert entre les requêtes. Le proxy HTTP ferme chaque écha
 Conserver le préfixe système stable facilite la réutilisation du cache. Le ratio affiché exige un décompte natif. L’aperçu de compression n’affecte que les références de texte explicitement désignées par reference_only. Il refuse un historique signalé comme déjà géré par Hermès. Le client conserve la version originale.
 
 La sélection reste manuelle. Activer router puis ajouter `X-Koino-Route: auto` à une requête de chat pour demander un routage. Par défaut, la recherche privilégie les modèles Ollama déjà chargés sur le Mac. La destination Colab nécessite aussi `X-Koino-Privacy: colab`. Les en-têtes facultatifs X-Koino-Task et X-Koino-Context permettent de préciser la tâche et le nombre de tokens. Une tâche nécessitant des outils exige un résultat d’outil réussi. Aucune allocation supplémentaire ne découle d’une recommandation.
+
+## Pipeline bas-niveau et débit Hermes ↔ Colab
+
+- **Pool HTTP/1.1 Keep-Alive** (`daemon/src/proxy.rs`) : réutilise jusqu’à 4 sockets chauds par port (TTL 45 s) dans le tunnel SSH afin d’éviter une reconnexion TCP/SSH à chaque appel d’outil Hermès. Vidé lors de `stop_runtime` et `reconnect`. Rejeu unique sur socket neuf uniquement si le socket en pool retourne EOF avant le premier octet.
+- **Livraison SSE prioritaire** : `client.set_nodelay(true)` + écriture/flush immédiat vers Hermès avant le parsing JSON de télémétrie.
+- **Réveil `Condvar`** (`daemon/src/lab.rs`) : remplace le `sleep(40 ms)` passif par un réveil instantané dès qu’un slot se libère ou que l’état passe à `Running`.
+- **Tunnel SSH optimisé** (`daemon/src/colab_runtime.rs`) : chiffrement accéléré `aes128-gcm@openssh.com,chacha20-poly1305@openssh.com`, keepalive `ServerAliveInterval=15` / `TCPKeepAlive=yes`, et compression SSH activable (`ssh_compression`, `true` par défaut dans **Lab → Avancé**).
+- **Réglages `llama-server`** (`autotune.py`, `koino_colab_server.py`) :
+  - KV cache `q8_0` + FlashAttention (`-fa on`) privilégié en `FAST` et en `AUTO` dès `ctx >= 8192`.
+  - Préremplissage par lots `-b 2048 -ub 1024` (ou `-ub 2048` à `free >= 22000 MiB`).
+  - Déport GPU complet `-ngl 999` (avec `--fit off` en `FAST` si `full_gpu` est vrai pour éviter un déport CPU silencieux).
+  - Réutilisation de préfixe `--cache-reuse 256` étendue aux modèles `MoE` non hybrides, `--slot-prompt-similarity 0.5` et `--cache-ram 1024`.

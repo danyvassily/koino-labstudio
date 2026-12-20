@@ -1128,13 +1128,18 @@ fn spawn_ssh_tunnel(
     // Environment substitution keeps paths with spaces out of SSH's option parser.
     let proxy_cmd = r#""$KOINO_CLI" ssh --proxy-mode --colab-internal-mode cmd -i "$KOINO_PUB" -s "$KOINO_SESSION""#;
     if probe_tcp(llm_upstream) || (with_tts && probe_tcp(tts_upstream)){return Err("Forwarding port already occupied".into())}
+    let ssh_compression = state.lab.policy.lock().unwrap().ssh_compression;
     let mut args = vec![
         "-N".to_string(), "-F".into(), "/dev/null".into(),
         "-o".into(),"BatchMode=yes".into(),"-o".into(),"ConnectTimeout=35".into(),
         "-i".to_string(), priv_key.display().to_string(),
         "-o".to_string(), "IdentitiesOnly=yes".to_string(),
         "-o".to_string(), "ExitOnForwardFailure=yes".to_string(),
-        "-o".to_string(), "ServerAliveInterval=30".to_string(),
+        "-o".to_string(), "ServerAliveInterval=15".to_string(),
+        "-o".to_string(), "ServerAliveCountMax=3".to_string(),
+        "-o".to_string(), "TCPKeepAlive=yes".to_string(),
+        "-o".to_string(), "Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com".to_string(),
+        "-o".to_string(), format!("Compression={}", if ssh_compression { "yes" } else { "no" }),
         "-o".to_string(), format!("UserKnownHostsFile=known-{session_name}"),
         "-o".to_string(), "StrictHostKeyChecking=accept-new".to_string(),
         "-o".to_string(), "LogLevel=ERROR".to_string(),
@@ -1193,6 +1198,7 @@ pub fn stop_runtime(state:Arc<SharedState>){
     if state.lab.busy(){state.push_log("Requests still active");return}
     crate::lab::phase(&state,"stopping");
     state.inner.lock().unwrap().state=ServerState::Stopping;
+    crate::proxy::clear_upstream_pool();
     end_tunnel(&state);
     if lease.is_some() && let Some(bin)=find_binary("colab") && let Ok(o)=crate::lab::run(colab_command(&bin,&state.data_dir).arg("usage"),15) && o.status.success(){
         parse_colab_usage(&String::from_utf8_lossy(&o.stdout),&state);crate::cost::sample(&state)
@@ -1266,6 +1272,7 @@ pub fn reconnect(s:&Arc<SharedState>){
         let bin=find_binary("colab").ok_or("Colab unavailable")?;
         crate::lab::phase(s,"reconnecting");
         s.inner.lock().unwrap().state=ServerState::Starting;
+        crate::proxy::clear_upstream_pool();
         end_tunnel(s);
         spawn_ssh_tunnel(s,&bin,&lease.name,cfg.llm_upstream_port,cfg.tts_upstream_port,cfg.enable_tts)?;
         let info=crate::models_hub::loopback_request_auth(cfg.llm_upstream_port,"GET","/v1/models",None,6000,Some(key))?;

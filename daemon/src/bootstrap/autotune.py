@@ -139,23 +139,44 @@ def plan(meta,hw,ctx,tts,policy,flags):
         return meta['kv_elements']*total*{'f16':2,'q8_0':34/32,'q4_0':18/32}[t]/MIB
     target=free-reserve-workspace-compute-voice
     if kv=='auto':
-        options=['f16','q8_0','q4_0'] if profile!='QUALITY' else ['f16']
-        if profile=='ECO':options=['q8_0','q4_0']
+        if hw.get('gpu') and '--flash-attn' in flags:
+            if profile=='QUALITY':
+                options=['f16','q8_0']
+            elif profile=='FAST' or (profile=='AUTO' and ctx>=8192):
+                options=['q8_0','q4_0','f16']
+            elif profile=='ECO':
+                options=['q8_0','q4_0']
+            else:
+                options=['f16','q8_0','q4_0']
+        else:
+            options=['f16','q8_0','q4_0'] if profile!='QUALITY' else ['f16']
+            if profile=='ECO':options=['q8_0','q4_0']
         kv=next((k for k in options if meta['weights_mib']+estimate(k)<=target),options[-1])
     flash=policy.get('flash','auto') if profile=='EXPERT' else 'auto'
     if not hw.get('gpu') or flash=='off' or '--flash-attn' not in flags:
         kv='f16';flash='off'
-    elif kv!='f16' or profile=='FAST':flash='on'
+    elif kv!='f16' or profile=='FAST' or ctx>=8192:flash='on'
     args=['-np',str(slots),'-c',str(total)]
     if '--flash-attn' in flags:args+=['-fa',flash]
     if kv!='f16':args+=['-ctk',kv,'-ctv',kv]
     if '--cont-batching' in flags and slots>1:args+=['--cont-batching']
+    batch=None;ubatch=None
+    if hw.get('gpu') and '--batch-size' in flags and '--ubatch-size' in flags:
+        if free>=22000:
+            batch,ubatch=2048,2048
+        elif free>=14000:
+            batch,ubatch=2048,1024
+        else:
+            batch,ubatch=1024,512
+        args+=['-b',str(batch),'-ub',str(ubatch)]
     if ctx>meta['native_ctx']>0:args+=['--rope-scaling','yarn','--rope-scale',str((ctx+meta['native_ctx']-1)//meta['native_ctx']),'--yarn-orig-ctx',str(meta['native_ctx'])]
     gpu=max(0,min(meta['weights_mib'],target-estimate(kv)))
     cpu=meta['weights_mib']-gpu
+    if hw.get('gpu') and cpu==0 and ('--n-gpu-layers' in flags or '-ngl' in flags):
+        args+=['-ngl','999']
     if hw.get('gpu') and target<estimate(kv) or cpu>hw.get('free_ram_mib',float('inf'))+meta['engram_mib']:
         raise MemoryError('Insufficient memory. Reduce slots/context or choose a smaller quantization.')
-    return args,dict(profile=profile,slots=slots,context_per_slot=ctx,kv=kv,flash=flash,estimated_mib=dict(
+    return args,dict(profile=profile,slots=slots,context_per_slot=ctx,kv=kv,flash=flash,batch=batch,ubatch=ubatch,full_gpu=(cpu==0),estimated_mib=dict(
         weights_gpu=gpu,weights_cpu=cpu,kv=estimate(kv),cuda=workspace,compute=compute,tts=voice,reserve=reserve))
 
 def features(meta, flags, policy, verdict=None):
@@ -187,7 +208,8 @@ def features(meta, flags, policy, verdict=None):
         if meta.get('mtp') and 'draft-mtp' in flags:spec='draft-mtp'
         elif 'ngram-simple' in flags:spec='ngram-simple'
         if spec!='none':args+=['--spec-type',spec]
-    if '--cache-reuse' in flags and meta.get('kind')=='dense': args+=['--cache-reuse','256']
-    if '--cache-ram' in flags:args+=['--cache-ram','512']
+    if '--cache-reuse' in flags and 'hybrid' not in meta.get('kind',''): args+=['--cache-reuse','256']
+    if '--slot-prompt-similarity' in flags: args+=['--slot-prompt-similarity','0.5']
+    if '--cache-ram' in flags:args+=['--cache-ram','1024']
     return args,dict(engram=capable and mode!='off',supported_thinking=choices,
                      thinking=thinking,speculative=spec,draft_model_supported='--spec-draft-model' in flags)
