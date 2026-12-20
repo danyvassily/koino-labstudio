@@ -71,6 +71,12 @@ pub fn wait(mut child:Child,secs:u64,cancel:Option<&SharedState>)->std::io::Resu
                 if let Some(data)=line.strip_prefix("KOINO_PROGRESS ") && let Ok(v)=serde_json::from_str::<Value>(data){
                     s.lab.hw.lock().unwrap()["progress"]=v;
                 }
+                if let Some(d)=line.strip_prefix("KOINO_DIAG "){
+                    s.push_log(&format!("[colab] {}",crate::state::sanitize_text(d)));
+                }
+                if let Some(m)=line.strip_prefix("KOINO_VISION_MMPROJ "){
+                    s.push_log(&format!("Vision projector active: {}",crate::state::sanitize_text(m)));
+                }
             }
         }
         if let Some(status)=child.try_wait()?{return Ok(Output{status,stdout:a.join().unwrap_or_default(),stderr:b.join().unwrap_or_default()})}

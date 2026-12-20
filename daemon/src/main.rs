@@ -923,4 +923,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn extract_colab_bootstrap_error_surfaces_sanitized_koino_error() {
+        let stdout = "\
+KOINO_STAGE loading\n\
+KOINO_DIAG Primary llama-server failed (rc=1): GGML_ASSERT(false) failed\n\
+KOINO_DIAG Retrying llama-server in safe compatibility mode...\n\
+KOINO_ERROR llama-server failed (rc=1): unknown projector type gemma4uv token=sk-koino-deadbeef123456\n";
+        let stderr = "RuntimeError: KOINO bootstrap failed\n";
+        let (msg, diags) = colab_runtime::extract_bootstrap_error(stdout, stderr);
+        assert!(msg.starts_with("Colab bootstrap failed: llama-server failed (rc=1):"), "msg={msg}");
+        assert!(msg.contains("gemma4uv"), "msg={msg}");
+        assert!(!msg.contains("sk-koino-deadbeef123456"), "secret leaked: {msg}");
+        assert_eq!(diags.len(), 2);
+        assert!(diags[0].contains("GGML_ASSERT"));
+
+        let (fallback, d2) = colab_runtime::extract_bootstrap_error("", "RuntimeError: KOINO bootstrap failed\n");
+        assert_eq!(fallback, "Remote Colab bootstrap failed. Check hardware, context and model access.");
+        assert!(d2.is_empty());
+    }
 }

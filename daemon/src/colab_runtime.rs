@@ -780,6 +780,52 @@ pub fn attach_existing_colab_session(state: &Arc<SharedState>, target: &str) -> 
     ))
 }
 
+pub(crate) fn extract_bootstrap_error(stdout: &str, stderr: &str) -> (String, Vec<String>) {
+    let diags: Vec<String> = stdout
+        .lines()
+        .filter_map(|ln| ln.strip_prefix("KOINO_DIAG "))
+        .map(|ln| crate::state::sanitize_text(ln.trim()))
+        .filter(|ln| !ln.is_empty())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .take(12)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+
+    let koino_err = stdout
+        .lines()
+        .rev()
+        .find_map(|ln| ln.strip_prefix("KOINO_ERROR "))
+        .map(|ln| ln.trim())
+        .filter(|ln| !ln.is_empty());
+
+    let err_line = koino_err.or_else(|| {
+        stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|ln| {
+                !ln.is_empty()
+                    && !ln.contains("KOINO bootstrap failed")
+                    && (ln.contains("Error") || ln.contains("Exception") || ln.contains("failed"))
+            })
+    });
+
+    let msg = if let Some(raw) = err_line {
+        let mut clean = crate::state::sanitize_text(raw);
+        if clean.chars().count() > 260 {
+            clean = clean.chars().take(260).collect();
+        }
+        format!("Colab bootstrap failed: {clean}")
+    } else {
+        "Remote Colab bootstrap failed. Check hardware, context and model access.".to_string()
+    };
+    (msg, diags)
+}
+
 pub fn stop_colab_session(state:&Arc<SharedState>,target:&str)->Result<String,String>{
     let l=state.lab.lease.lock().unwrap().clone().ok_or("No managed GPU")?;
     if !l.owned||!(target==l.name||target==l.endpoint||target=="all"){return Err("Only a verified KOINO assignment may be released".into())}
@@ -1018,9 +1064,18 @@ fn start_runtime_with_target(
             "{}",
             "p = subprocess.Popen([sys.executable, '-u', '/content/koino_colab_server.py'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n",
             "env.pop('HF_TOKEN', None)\n",
+            "seen_err = False\n",
+            "tail = []\n",
             "for line in p.stdout:\n",
-            "    if line.startswith(('KOINO_PROGRESS ', 'KOINO_STAGE ', 'KOINO_REPORT ')): print(line, end='', flush=True)\n",
-            "if p.wait(): raise RuntimeError('KOINO bootstrap failed')\n"
+            "    s = line.strip()\n",
+            "    if s:\n",
+            "        tail.append(s)\n",
+            "        if len(tail) > 15: tail.pop(0)\n",
+            "    if line.startswith('KOINO_ERROR '): seen_err = True\n",
+            "    if line.startswith(('KOINO_PROGRESS ', 'KOINO_STAGE ', 'KOINO_REPORT ', 'KOINO_ERROR ', 'KOINO_DIAG ', 'KOINO_VISION_MMPROJ ')): print(line, end='', flush=True)\n",
+            "if p.wait():\n",
+            "    if not seen_err and tail: print('KOINO_ERROR ' + tail[-1][:240], flush=True)\n",
+            "    raise RuntimeError('KOINO bootstrap failed')\n"
         ),
         base_dir_override,
         cfg.model_repo,
@@ -1058,7 +1113,12 @@ fn start_runtime_with_target(
         }
     };
     if !exec_out.status.success() {
-        let msg = "Remote Colab bootstrap failed. Check hardware, context and model access.";
+        let stdout_txt = String::from_utf8_lossy(&exec_out.stdout);
+        let stderr_txt = String::from_utf8_lossy(&exec_out.stderr);
+        let (msg, diags) = extract_bootstrap_error(&stdout_txt, &stderr_txt);
+        for d in diags {
+            state.push_log(&format!("[colab] {d}"));
+        }
         rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &msg, created_by_koino);
         return;
     }

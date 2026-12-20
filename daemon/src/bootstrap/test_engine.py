@@ -131,3 +131,49 @@ class Robustness(unittest.TestCase):
         self.assertIn('--slot-prompt-similarity',args_dense)
         self.assertIn('0.5',args_dense)
         self.assertIn('1024',args_dense)
+
+    def test_gemma4_swa_kv_and_safe_attention(self):
+        with tempfile.TemporaryDirectory() as d:
+            def u(n):return struct.pack('<I',n)
+            def q(n):return struct.pack('<Q',n)
+            def s(x):return q(len(x))+x.encode()
+            def arr(typ, vals, fmt):
+                return u(9)+u(typ)+q(len(vals))+b''.join(struct.pack('<'+fmt, v) for v in vals)
+            layers=48
+            pattern=[False if (i+1)%6==0 else True for i in range(layers)]
+            kv_heads=[1 if (i+1)%6==0 else 8 for i in range(layers)]
+            fields=[
+                ('general.architecture', u(8)+s('gemma4')),
+                ('gemma4.block_count', u(4)+u(layers)),
+                ('gemma4.attention.head_count', u(4)+u(16)),
+                ('gemma4.attention.head_count_kv', arr(4, kv_heads, 'I')),
+                ('gemma4.attention.key_length', u(4)+u(512)),
+                ('gemma4.attention.value_length', u(4)+u(512)),
+                ('gemma4.attention.key_length_swa', u(4)+u(256)),
+                ('gemma4.attention.value_length_swa', u(4)+u(256)),
+                ('gemma4.attention.sliding_window', u(4)+u(1024)),
+                ('gemma4.attention.sliding_window_pattern', arr(7, pattern, '?')),
+                ('gemma4.context_length', u(4)+u(262144)),
+                ('gemma4.embedding_length', u(4)+u(3840)),
+            ]
+            raw=b'GGUF'+u(3)+q(1)+q(len(fields))
+            for k,v in fields: raw+=s(k)+v
+            raw+=s('blk.0.attn_k.weight')+u(2)+q(8)+q(8)+u(0)+q(0)
+            p=Path(d)/'gemma-4-12b-it-UD-Q4_K_XL.gguf'
+            p.write_bytes(raw+b'\0'*(-len(raw)%32+256))
+            meta=a.inspect([p])
+            self.assertTrue(meta['has_swa'])
+            self.assertEqual(meta['swa_window'],1024)
+            # Simulate real 7.0 GiB weights on T4 15 GiB free VRAM at 32k ctx with mmproj
+            meta['weights_mib']=7010.0
+            flags='--flash-attn --batch-size --ubatch-size --n-gpu-layers --cache-reuse --slot-prompt-similarity --cache-ram --mmproj'
+            hw=dict(gpu='Tesla T4',free_mib=15095,free_ram_mib=49000)
+            args,plan=a.plan(meta,hw,32768,False,dict(profile='AUTO',slots=1,has_mmproj=True),flags)
+            self.assertEqual(plan['kv'],'f16')
+            self.assertEqual(plan['flash'],'auto')
+            self.assertLess(plan['estimated_mib']['kv'],2000)
+            self.assertEqual(plan['estimated_mib']['vision'],512)
+            self.assertNotIn('-ctk',args)
+            self.assertNotIn('-ctv',args)
+            fargs,_=a.features(meta,flags,dict(profile='AUTO',slots=1))
+            self.assertNotIn('--cache-reuse',fargs)

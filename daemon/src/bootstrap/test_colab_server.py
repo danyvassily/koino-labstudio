@@ -135,6 +135,53 @@ class TestColabBootstrap(unittest.TestCase):
         with mock.patch.object(mod.urllib.request, "urlopen", side_effect=_empty_open):
             self.assertIsNone(mod.resolve_hf_mmproj("org/text-only-GGUF"))
 
+    def test_extract_error_summary_and_safe_params_fallback(self):
+        mod = load_colab_server()
+        log = (
+            "llama_model_loader: loaded meta data\n"
+            "ggml_cuda_init: found 1 CUDA devices\n"
+            "error: invalid argument with token sk-koino-secretvalue123456 and hf_abcdef123456\n"
+            "exiting\n"
+        )
+        summary = mod._extract_error_summary(log)
+        self.assertIn("invalid argument", summary)
+        self.assertNotIn("sk-koino-secretvalue123456", summary)
+        self.assertNotIn("hf_abcdef123456", summary)
+        self.assertIn("[redacted]", summary)
+
+        params = [
+            "/content/bin/llama-server",
+            "-m", "/content/models/gemma.gguf",
+            "-a", "gemma4-12b-it",
+            "--host", "127.0.0.1",
+            "--port", "18080",
+            "--no-webui",
+            "--jinja",
+            "--no-context-shift",
+            "-np", "1",
+            "-c", "32768",
+            "-fa", "on",
+            "-ctk", "q4_0",
+            "-ctv", "q4_0",
+            "-b", "2048",
+            "-ub", "1024",
+            "-ngl", "999",
+            "--cache-reuse", "256",
+            "--slot-prompt-similarity", "0.5",
+            "--cache-ram", "1024",
+            "--fit", "off",
+            "--metrics",
+            "--api-key-file", "/content/koino-session.key",
+            "--mmproj", "/content/models/mmproj-F16.gguf",
+        ]
+        safe = mod._build_safe_params(params)
+        for dropped in ("-ctk", "-ctv", "-b", "-ub", "-ngl", "--cache-reuse", "--slot-prompt-similarity", "--cache-ram"):
+            self.assertNotIn(dropped, safe)
+        self.assertEqual(safe[safe.index("-fa") + 1], "auto")
+        self.assertEqual(safe[safe.index("--fit") + 1], "on")
+        for kept in ("-m", "-a", "--host", "--port", "--no-webui", "--jinja", "--no-context-shift", "-np", "-c", "--metrics", "--api-key-file", "--mmproj"):
+            self.assertIn(kept, safe)
+
 
 class TestPrivateFileKeyring(unittest.TestCase):
     def test_roundtrip_is_0600_and_never_uses_macos_keychain(self):

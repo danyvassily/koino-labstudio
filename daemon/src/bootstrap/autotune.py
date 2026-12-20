@@ -106,14 +106,33 @@ def inspect(paths):
         attn-=recurrent
     experts=get('expert_count')
     ngrams=[(n,b) for n,_,_,b in rows if re.search(r'(^|\.)per_layer_token_embd(\.|$)',n)]
-    heads=(sum(kv[i] for i in attn if i<len(kv)) if isinstance(kv,list) and attn else
-           sum(kv) if isinstance(kv,list) else kv*(len(attn) if hybrid and attn else layers))
+    swa_window=get('attention.sliding_window',0)
+    swa_pattern=get('attention.sliding_window_pattern',None)
+    key_swa=maxval(get('attention.key_length_swa',key))
+    val_swa=maxval(get('attention.value_length_swa',val))
+    swa_kv_elements=0
+    has_swa=False
+    if swa_window and isinstance(swa_pattern,list) and len(swa_pattern)==layers:
+        global_kv_elements=0
+        for i,is_swa in enumerate(swa_pattern):
+            kv_i=kv[i] if isinstance(kv,list) and i<len(kv) else (kv if not isinstance(kv,list) else kv[-1])
+            if is_swa:
+                swa_kv_elements+=kv_i*(key_swa+val_swa)
+            else:
+                global_kv_elements+=kv_i*(key+val)
+        kv_elements=global_kv_elements
+        has_swa=swa_kv_elements>0
+    else:
+        heads=(sum(kv[i] for i in attn if i<len(kv)) if isinstance(kv,list) and attn else
+               sum(kv) if isinstance(kv,list) else kv*(len(attn) if hybrid and attn else layers))
+        kv_elements=heads*(key+val)
     tmpl=meta.get('tokenizer.chat_template','')
     return dict(architecture=arch,layers=layers,heads=hs,kv_heads=kv,key_dim=key,value_dim=val,
         parameters=sum(t[1] for t in rows),file_type=meta.get('general.file_type'),
         quantization=paths[0].name,native_ctx=get('context_length'),experts=experts,active_experts=get('expert_used_count'),
         kind=('hybrid ' if hybrid else '')+('MoE' if experts else 'dense'),embedding=get('embedding_length'),
-        kv_elements=heads*(key+val),weights_mib=sum(t[3] for t in rows)/MIB,
+        kv_elements=kv_elements,swa_kv_elements=swa_kv_elements,swa_window=swa_window if has_swa else 0,has_swa=has_swa,
+        weights_mib=sum(t[3] for t in rows)/MIB,
         engram_mib=sum(t[1] for t in ngrams)/MIB,engram_names=[n for n,_ in ngrams][:12],
         mtp=any('.nextn.' in n or 'mtp.' in n for n,*_ in rows),thinking='enable_thinking' in tmpl,
         effort=[e for e in ('low','medium','high') if 'reasoning_effort' in tmpl and ("'"+e+"'" in tmpl or '"'+e+'"' in tmpl)])
@@ -134,12 +153,20 @@ def plan(meta,hw,ctx,tts,policy,flags):
         raise ValueError('Context exceeds native limit. Reduce context or choose a compatible model.')
     reserve=max(512,free*.08);workspace=384+64*slots;compute=256+128*slots
     voice=2304 if tts else 0
+    vision=512 if policy.get('has_mmproj') else 0
     kv=policy.get('kv','auto') if profile=='EXPERT' else 'auto'
     def estimate(t):
-        return meta['kv_elements']*total*{'f16':2,'q8_0':34/32,'q4_0':18/32}[t]/MIB
-    target=free-reserve-workspace-compute-voice
+        bytes_per={'f16':2,'q8_0':34/32,'q4_0':18/32}[t]
+        global_el=meta['kv_elements']*total
+        swa_win=meta.get('swa_window') or 0
+        swa_el=meta.get('swa_kv_elements',0)*(min(ctx,swa_win+2048)*slots if swa_win else 0)
+        return (global_el+swa_el)*bytes_per/MIB
+    target=free-reserve-workspace-compute-voice-vision
+    large_head=(meta.get('key_dim',0)>256 or meta.get('value_dim',0)>256 or meta.get('architecture')=='gemma4')
     if kv=='auto':
-        if hw.get('gpu') and '--flash-attn' in flags:
+        if large_head:
+            options=['f16','q8_0']
+        elif hw.get('gpu') and '--flash-attn' in flags:
             if profile=='QUALITY':
                 options=['f16','q8_0']
             elif profile=='FAST' or (profile=='AUTO' and ctx>=8192):
@@ -155,6 +182,8 @@ def plan(meta,hw,ctx,tts,policy,flags):
     flash=policy.get('flash','auto') if profile=='EXPERT' else 'auto'
     if not hw.get('gpu') or flash=='off' or '--flash-attn' not in flags:
         kv='f16';flash='off'
+    elif large_head and kv=='f16' and profile!='EXPERT':
+        flash='auto'
     elif kv!='f16' or profile=='FAST' or ctx>=8192:flash='on'
     args=['-np',str(slots),'-c',str(total)]
     if '--flash-attn' in flags:args+=['-fa',flash]
@@ -177,7 +206,7 @@ def plan(meta,hw,ctx,tts,policy,flags):
     if hw.get('gpu') and target<estimate(kv) or cpu>hw.get('free_ram_mib',float('inf'))+meta['engram_mib']:
         raise MemoryError('Insufficient memory. Reduce slots/context or choose a smaller quantization.')
     return args,dict(profile=profile,slots=slots,context_per_slot=ctx,kv=kv,flash=flash,batch=batch,ubatch=ubatch,full_gpu=(cpu==0),estimated_mib=dict(
-        weights_gpu=gpu,weights_cpu=cpu,kv=estimate(kv),cuda=workspace,compute=compute,tts=voice,reserve=reserve))
+        weights_gpu=gpu,weights_cpu=cpu,kv=estimate(kv),cuda=workspace,compute=compute,tts=voice,vision=vision,reserve=reserve))
 
 def features(meta, flags, policy, verdict=None):
     supported = all(x in flags for x in ('--load-mode','--lazy-mode','--override-tensor'))
@@ -208,7 +237,7 @@ def features(meta, flags, policy, verdict=None):
         if meta.get('mtp') and 'draft-mtp' in flags:spec='draft-mtp'
         elif 'ngram-simple' in flags:spec='ngram-simple'
         if spec!='none':args+=['--spec-type',spec]
-    if '--cache-reuse' in flags and 'hybrid' not in meta.get('kind',''): args+=['--cache-reuse','256']
+    if '--cache-reuse' in flags and 'hybrid' not in meta.get('kind','') and not meta.get('has_swa') and meta.get('architecture')!='gemma4': args+=['--cache-reuse','256']
     if '--slot-prompt-similarity' in flags: args+=['--slot-prompt-similarity','0.5']
     if '--cache-ram' in flags:args+=['--cache-ram','1024']
     return args,dict(engram=capable and mode!='off',supported_thinking=choices,

@@ -272,6 +272,97 @@ def _halt_pidfile(name: str, marker: str):
         p.unlink(missing_ok=True)
 
 
+_ERR_INDICATORS = (
+    "error:",
+    "ggml_assert",
+    "ggml_abort",
+    "failed",
+    "unknown",
+    "invalid",
+    "out of memory",
+    "cuda error",
+    "unsupported",
+    "cannot",
+    "fatal",
+    "exception",
+)
+_SECRET_TOKEN_RE = re.compile(r"(?:Bearer\s+\S+|(?:sk|hf)_[A-Za-z0-9_\-]{6,}|sk-[A-Za-z0-9_\-]{6,})", re.IGNORECASE)
+
+
+def _extract_error_summary(log_text: str) -> str:
+    lines = [ln.strip() for ln in (log_text or "").splitlines() if ln.strip()]
+    chosen = ""
+    for ln in reversed(lines):
+        low = ln.lower()
+        if any(ind in low for ind in _ERR_INDICATORS):
+            chosen = ln
+            break
+    if not chosen and lines:
+        chosen = lines[-1]
+    if not chosen:
+        return "no log output"
+    cleaned = " ".join(chosen.split())
+    cleaned = _SECRET_TOKEN_RE.sub("[redacted]", cleaned)
+    return cleaned[:220]
+
+
+def _build_safe_params(params: list[str]) -> list[str]:
+    drop_with_value = {
+        "-ctk",
+        "-ctv",
+        "--cache-reuse",
+        "--slot-prompt-similarity",
+        "--cache-ram",
+        "-b",
+        "-ub",
+        "-ngl",
+    }
+    out: list[str] = []
+    i = 0
+    while i < len(params):
+        tok = params[i]
+        if tok in drop_with_value:
+            i += 2
+            continue
+        if tok == "-fa" and i + 1 < len(params) and params[i + 1] == "on":
+            out.extend(["-fa", "auto"])
+            i += 2
+            continue
+        if tok == "--fit" and i + 1 < len(params) and params[i + 1] == "off":
+            out.extend(["--fit", "on"])
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _launch_and_wait_llama(params: list[str], env: dict, llm_log: Path):
+    _halt_pidfile("llm.pid", "llama-server")
+    with llm_log.open("wb") as lf:
+        proc = sp.Popen(params, stdout=lf, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env, start_new_session=True)
+    (BASE_DIR / "llm.pid").write_text(str(proc.pid))
+
+    for _ in range(210):
+        rc = proc.poll()
+        if rc is not None:
+            tail = llm_log.read_text(errors="replace")[-2500:] if llm_log.exists() else ""
+            return False, rc, tail, proc
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:18080/health", timeout=3) as r:
+                if json.load(r).get("status") == "ok":
+                    probe_gpu()
+                    print(f"KOINO_LLM_READY {MODEL_ALIAS} ctx={CTX_SIZE}", flush=True)
+                    return True, 0, "", proc
+        except OSError:
+            pass
+        time.sleep(2)
+
+    _halt_pidfile("llm.pid", "llama-server")
+    tail = llm_log.read_text(errors="replace")[-2500:] if llm_log.exists() else ""
+    return False, -1, tail, proc
+
+
 def start_servers():
     import autotune
     cold=time.monotonic()
@@ -306,7 +397,8 @@ def start_servers():
     hw=autotune.hardware(BASE_DIR)
     meta=autotune.inspect([target_dir/Path(item[1]).name for item in downloads])
     flags=sp.check_output([str(exe),"--help"],env=env,text=True,timeout=60)
-    tuned, tuning=autotune.plan(meta,hw,CTX_SIZE,ENABLE_TTS,policy,flags)
+    plan_policy={**policy,'has_mmproj':bool(mmproj_entry)}
+    tuned, tuning=autotune.plan(meta,hw,CTX_SIZE,ENABLE_TTS,plan_policy,flags)
     verdict=policy.get('spec_verdict',{}).get(MODEL_REPO+'/'+MODEL_FILE)
     feature_args,features=autotune.features(meta,flags,policy,verdict)
     tuned+=feature_args
@@ -336,26 +428,24 @@ def start_servers():
             print(f"KOINO_VISION_MMPROJ {mmproj_used}", flush=True)
 
     llm_log = BASE_DIR / "llama-server.log"
-    with llm_log.open("wb") as lf:
-        proc = sp.Popen(params, stdout=lf, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env, start_new_session=True)
-    (BASE_DIR / "llm.pid").write_text(str(proc.pid))
-
-    for _ in range(210):
-        if proc.poll() is not None:
-            raise RuntimeError("Model exited before health check")
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:18080/health", timeout=3) as r:
-                if json.load(r).get("status") == "ok":
-                    probe_gpu()
-                    print(f"KOINO_LLM_READY {MODEL_ALIAS} ctx={CTX_SIZE}", flush=True)
-                    break
-        except OSError:
-            pass
-        time.sleep(2)
-    else:
-        print(llm_log.read_text(errors="replace")[-1800:], flush=True)
-        _halt_pidfile("llm.pid", "llama-server")
-        raise RuntimeError("llama-server failed to become healthy")
+    ok, rc, tail, proc = _launch_and_wait_llama(params, env, llm_log)
+    if not ok:
+        summary = _extract_error_summary(tail)
+        print(f"KOINO_DIAG Primary llama-server failed (rc={rc}): {summary}", flush=True)
+        safe_params = _build_safe_params(params)
+        if safe_params != params:
+            print("KOINO_DIAG Retrying llama-server in safe compatibility mode...", flush=True)
+            ok, rc, tail, proc = _launch_and_wait_llama(safe_params, env, llm_log)
+            if ok:
+                tuning["safe_fallback"] = True
+    if not ok:
+        diag_lines = [ln.strip() for ln in (tail or "").splitlines() if ln.strip()][-12:]
+        for dl in diag_lines:
+            cleaned_dl = _SECRET_TOKEN_RE.sub("[redacted]", " ".join(dl.split()))[:240]
+            print(f"KOINO_DIAG {cleaned_dl}", flush=True)
+        err_msg = f"llama-server failed (rc={rc}): {_extract_error_summary(tail)}"
+        print(f"KOINO_ERROR {err_msg}", flush=True)
+        raise RuntimeError(err_msg)
 
     llm_ready=time.monotonic()
     tts_ready=False
@@ -408,4 +498,8 @@ while (base/'llm.pid').read_text() == pid and Path('/proc',pid).exists():
 
 
 if __name__ == "__main__":
-    start_servers()
+    try:
+        start_servers()
+    except Exception as exc:
+        print(f"KOINO_ERROR {type(exc).__name__}: {_SECRET_TOKEN_RE.sub('[redacted]', str(exc))[:240]}", flush=True)
+        raise
