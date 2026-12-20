@@ -153,9 +153,16 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     };
 
     let cfg = state.config.read().expect("config").clone();
+    let route=if endpoint=="/v1/chat/completions"{
+        match crate::engines::route(&state,&mut client,&mut initial_buf){
+            Ok(r)=>r,
+            Err(_)=>{write_503(&mut client,r#"{"error":"No authorized route"}"#);return}
+        }
+    }else{None};
+    let local=route.as_ref().map(|r|r.local).unwrap_or(cfg.execution_mode=="mac_local");
     let upstream_port = match kind {
         ProxyKind::Llm => {
-            if cfg.execution_mode == "mac_local" {
+            if local {
                 11434
             } else {
                 cfg.llm_upstream_port
@@ -167,20 +174,20 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
 
     let admission=Instant::now();
     let _admission=if intent==RequestIntent::Inference{
-        match crate::lab::admit(&state,&client,&client_name){
+        match crate::lab::admit(&state,&client,&client_name,route.as_ref().is_some_and(|r|r.local)){
             Ok(permit)=>Some(permit),
             Err(msg)=>{write_503(&mut client,&serde_json::json!({"error":{"message":msg}}).to_string());return}
         }
     }else{None};
     let session_key = state.inner.lock().expect("state").colab_session_key.clone();
-    let forward_buf = if cfg.execution_mode != "mac_local" {
+    let forward_buf = if !local {
         if let Some(ref sk) = session_key {
             rewrite_upstream_auth(&initial_buf, sk)
         } else {
             initial_buf
         }
     } else {
-        initial_buf
+        rewrite_upstream_auth(&initial_buf,"local")
     };
 
     let dialing=Instant::now();

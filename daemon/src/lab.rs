@@ -173,7 +173,7 @@ impl Drop for Permit{
         s.lab.active.fetch_sub(1,SeqCst);
     }
 }
-pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str)->Result<Permit,&'static str>{
+pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:bool)->Result<Permit,&'static str>{
     let p=s.lab.policy.lock().unwrap().clone();
     if s.lab.pending.fetch_add(1,SeqCst)>=p.queue{
         s.lab.pending.fetch_sub(1,SeqCst);return Err("queue full")
@@ -184,10 +184,10 @@ pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str)->Resul
         let _=socket.set_read_timeout(Some(Duration::from_millis(5)));
         let mut requested=false;
         loop {
-            if !allowed(s,false){return Err("budget exhausted")}
+            if !local&&!allowed(s,false){return Err("budget exhausted")}
             if matches!(socket.peek(&mut [0u8;1]),Ok(0)){return Err("client left")}
             let mode=s.current_state();
-            if mode==ServerState::Running || s.no_colab.load(SeqCst){
+            if local || mode==ServerState::Running || s.no_colab.load(SeqCst){
                 let cap=s.lab.hw.lock().unwrap()["plan"]["slots"].as_u64().unwrap_or(1) as usize;
                 let mut line=s.lab.line.lock().unwrap();
                 if s.lab.active.load(SeqCst)<cap && line.pick(p.per_client)==Some(id){

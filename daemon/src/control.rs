@@ -37,6 +37,11 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
                 write_json(&mut stream,200,"OK",&v.to_string())
             }else{write_json(&mut stream,409,"Conflict",r#"{"error":"Preview disabled, invalid or already managed"}"#)}
         },
+        ("GET","/lab/recommend")=>{
+            let selected=crate::engines::recommend(&state,&query_param(query,"task").unwrap_or_default(),query_param(query,"context").and_then(|x|x.parse().ok()).unwrap_or(0),query_param(query,"privacy").as_deref()!=Some("colab"));
+            let result=selected.map(|r|serde_json::json!({"model":r.model,"local":r.local})).unwrap_or_else(||serde_json::json!({"model":null}));
+            write_json(&mut stream,200,"OK",&result.to_string())
+        },
         ("GET","/lab/engines")=>write_json(&mut stream,200,"OK",&crate::engines::probe(&state,&query_param(query,"name").unwrap_or_default()).to_string()),
         ("GET","/lab/benchmark")=>write_json(&mut stream,200,"OK",&crate::bench::summary(&state).to_string()),
         ("POST","/lab/benchmark")=>{

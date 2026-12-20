@@ -57,3 +57,7 @@ Le suivi s’appuie sur les variations du solde communiqué par Colab. Une attri
 ### 10 · declare inference capabilities and probe local OpenAI adapters
 
 llama.cpp et Ollama restent pilotés. Les sondes MLX et vLLM interrogent uniquement les ports locaux 8080 et 8000, sans installation ni lancement de ces moteurs. Le test vérifie la séparation des modes gérés.
+
+### 11 · route opted-in requests to eligible loaded models
+
+Le routage nécessite une politique active et une demande explicite par requête. Le choix reste manuel par défaut. Les tests couvrent les restrictions de confidentialité et la disponibilité locale.
