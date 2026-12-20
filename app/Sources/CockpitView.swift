@@ -28,6 +28,7 @@ struct CockpitView: View {
                     Group {
                         switch controller.activeTab {
                         case .gateway: GatewayView(controller: controller)
+                        case .lab: PerformanceView(controller: controller)
                         case .hardware: ModelsAndHardwareView(controller: controller)
                         case .connectors: ConnectorsView(controller: controller)
                         case .system: SystemView(controller: controller)
@@ -66,7 +67,7 @@ struct CockpitView: View {
                             Text(tab.title(lang))
                         }
                         .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 9)
                         .frame(height: 33)
                         .foregroundStyle(isSelected ? StudioPalette.accent(scheme) : StudioPalette.inkSecondary(scheme))
                         .background(

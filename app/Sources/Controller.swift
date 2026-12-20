@@ -87,6 +87,24 @@ final class StudioController {
         }
     }
 
+    func labRequest(_ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        let url = URL(string: "http://127.0.0.1:\(controlPort)/lab" + path)!
+        var request = signed(url)
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let http = response as? HTTPURLResponse else { throw URLError(.cannotParseResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "KOINO", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: value["error"] as? String ?? "HTTP \(http.statusCode)"])
+        }
+        return value
+    }
+
     func signed(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         let root = ProcessInfo.processInfo.environment["KOINO_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/KOINO labstudio")

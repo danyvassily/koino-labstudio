@@ -250,7 +250,7 @@ pub struct SharedState {
     pub admin_key:String,
     pub lab:crate::lab::Lab,
     pub no_colab: AtomicBool,
-    pub tunnel_child_pid: Mutex<Option<u32>>,
+    pub tunnel_child: Mutex<Option<std::process::Child>>,
     pub lock_file: Mutex<Option<File>>,
     pub inner: Mutex<InnerState>,
 }
@@ -267,7 +267,7 @@ impl SharedState {
             telemetry_path,
             gateway_key,
             no_colab: AtomicBool::new(no_colab),
-            tunnel_child_pid: Mutex::new(None),
+            tunnel_child: Mutex::new(None),
             lock_file: Mutex::new(None),
             inner: Mutex::new(InnerState {
                 state: ServerState::Stopped,

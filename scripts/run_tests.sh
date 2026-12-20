@@ -8,7 +8,7 @@ echo "=== 1/5 Rust daemon unit & integration tests ==="
 (cd "$ROOT/daemon" && cargo test)
 
 echo "=== 2/5 Python Colab bootstrap unit tests ==="
-python3 -B -m unittest "$ROOT/daemon/src/bootstrap/test_colab_server.py"
+python3 -B -m unittest discover -s "$ROOT/daemon/src/bootstrap" -p 'test_*.py'
 
 echo "=== 3/5 Swift 6 UI & model contract unit tests ==="
 mkdir -p "$ROOT/dist/staging"

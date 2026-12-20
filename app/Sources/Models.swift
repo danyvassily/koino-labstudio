@@ -3,6 +3,7 @@ import Foundation
 enum CockpitTab: String, CaseIterable, Identifiable {
     case gateway
     case hardware
+    case lab
     case connectors
     case system
 
@@ -11,6 +12,7 @@ enum CockpitTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .gateway: return "point.3.connected.trianglepath.dotted"
+        case .lab: return "chart.xyaxis.line"
         case .hardware: return "cpu"
         case .connectors: return "cable.connector"
         case .system: return "slider.horizontal.3"
@@ -20,6 +22,7 @@ enum CockpitTab: String, CaseIterable, Identifiable {
     func title(_ lang: String) -> String {
         switch self {
         case .gateway: return L10n.t("tab.gateway", lang)
+        case .lab: return "Lab"
         case .hardware: return L10n.t("tab.hardware", lang)
         case .connectors: return L10n.t("tab.connectors", lang)
         case .system: return L10n.t("tab.system", lang)

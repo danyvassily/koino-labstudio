@@ -21,6 +21,8 @@ struct KOINOLabstudioApp: App {
                     .keyboardShortcut("3", modifiers: .command)
                 Button("System") { controller.activeTab = .system }
                     .keyboardShortcut("4", modifiers: .command)
+                Button("Benchmark Lab") { controller.activeTab = .lab }
+                    .keyboardShortcut("5", modifiers: .command)
             }
         }
 

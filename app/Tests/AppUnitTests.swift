@@ -5,17 +5,27 @@ struct AppUnitTests {
     static func main() async {
         do {
             try testLocalization()
+            try testLab()
             try testKeychainHelper()
             try testVramFitLocalization()
             try testStudioStatusFullJsonDecoding()
             try testCatalogAndHfInspectDecoding()
             try await testControllerStateAndMenuBarSymbols()
             try await testAiConnectPromptBuilder()
-            print("SWIFT_UNIT_TESTS_OK (7/7)")
+            print("SWIFT_UNIT_TESTS_OK (8/8)")
         } catch {
             fputs("SWIFT_UNIT_TESTS_FAILED: \(error)\n", stderr)
             exit(1)
         }
+    }
+
+    private static func testLab() throws {
+        let row: LabFields = ["ttft_ms": NSNull(), "tps": 8, "model": "=1+1", "note": "a,\"b\""]
+        let csv = LabExport.csv([row])
+        guard CockpitTab.allCases.contains(.lab), row.formatted("ttft_ms") == "—",
+              row.formatted("tps") == "8", csv.contains("'=1+1"), csv.contains("\"a,\"\"b\"\"\"")
+        else { throw TestErr("Lab export or missing measurement") }
+        print("OK testLab")
     }
 
     private static func testLocalization() throws {

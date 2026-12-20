@@ -61,3 +61,7 @@ llama.cpp et Ollama restent pilotés. Les sondes MLX et vLLM interrogent uniquem
 ### 11 · route opted-in requests to eligible loaded models
 
 Le routage nécessite une politique active et une demande explicite par requête. Le choix reste manuel par défaut. Les tests couvrent les restrictions de confidentialité et la disponibilité locale.
+
+### 12 · add native performance charts, benchmark controls, storage and budgets
+
+Le panneau Lab regroupe les mesures disponibles, le coût, les réglages et l’export JSON ou CSV. Les valeurs absentes restent vides. Les 8 tests Swift et les 26 tests Rust passent. Le démarrage transmet les marqueurs du sous-processus au notebook et vérifie le rapport matériel. Le tunnel utilise le dossier privé et conserve le processus enfant pour une fermeture ciblée.

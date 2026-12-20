@@ -606,6 +606,7 @@ fn rollback_colab_session_on_failure(
     created_by_koino: bool,
 ) {
     let _=colab_bin;
+    end_tunnel(state);
     let text=crate::state::sanitize_text(err);
     fail_task(state,&format!("boot-{session_name}"),failed_step,&text);
     if created_by_koino {
@@ -938,6 +939,7 @@ fn start_runtime_with_target(
     }
 
     if let Err(e)=crate::lab::record(&state,&session_name,created_by_koino){crate::lab::error(&state,&e);crate::lab::phase(&state,"unknown");return}
+    *state.lab.hw.lock().unwrap()=serde_json::Value::Null;
     crate::lab::phase(&state,"downloading");
     update_step(&state, &boot_task_id, "upload", "active", "Uploading scripts");
     let stage = state.data_dir.join("runtime-upload");
@@ -985,6 +987,13 @@ fn start_runtime_with_target(
     state.push_log("Deploying llama-server + Python environment inside Colab VM...");
 
     let hf_tok = read_local_secret(&state.data_dir, "hf_token").unwrap_or_default();
+    // colab exec persists cell source. Transfer credentials outside the cell.
+    if !hf_tok.is_empty(){
+        let token=stage.join("hf.private");
+        let uploaded=crate::lab::save(&token,hf_tok.as_bytes()).is_ok() && matches!(crate::lab::run(colab_command(&colab,&state.data_dir).args(["upload","-s",&session_name,token.to_str().unwrap_or(""),"/content/koino-hf.private"]),60),Ok(o) if o.status.success());
+        let _=fs::remove_file(token);
+        if !uploaded{rollback_colab_session_on_failure(&colab,&session_name,&state,"upload","Cannot stage private HF access",created_by_koino);return}
+    }
     let base_dir_override = if cfg.use_drive_cache {
         "  'KOINO_DRIVE_CACHE': '1',\n"
     } else {
@@ -1002,9 +1011,13 @@ fn start_runtime_with_target(
             "  'KOINO_ENABLE_TTS': '{}',\n",
             "  'KOINO_TTS_MODEL': {:?},\n",
             "  'KOINO_SESSION_KEY_FILE': '/content/koino-session.key',\n",
-            "{}",
             "}}\n",
-            "subprocess.run([sys.executable, '-u', '/content/koino_colab_server.py'], env=env, check=True)\n"
+            "{}",
+            "p = subprocess.Popen([sys.executable, '-u', '/content/koino_colab_server.py'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n",
+            "env.pop('HF_TOKEN', None)\n",
+            "for line in p.stdout:\n",
+            "    if line.startswith(('KOINO_PROGRESS ', 'KOINO_STAGE ', 'KOINO_REPORT ')): print(line, end='', flush=True)\n",
+            "if p.wait(): raise RuntimeError('KOINO bootstrap failed')\n"
         ),
         base_dir_override,
         cfg.model_repo,
@@ -1016,7 +1029,7 @@ fn start_runtime_with_target(
         if hf_tok.is_empty() {
             String::new()
         } else {
-            format!("  'HF_TOKEN': {:?},\n", hf_tok)
+            "from pathlib import Path\nhf = Path('/content/koino-hf.private')\nhf.chmod(0o600)\nenv['HF_TOKEN']=hf.read_text().strip()\nhf.unlink()\n".into()
         }
     );
 
@@ -1042,10 +1055,7 @@ fn start_runtime_with_target(
         }
     };
     if !exec_out.status.success() {
-        let stdout_tail = String::from_utf8_lossy(&exec_out.stdout);
-        let stderr_tail = String::from_utf8_lossy(&exec_out.stderr);
-        let combined = format!("{} {}", stderr_tail.trim(), stdout_tail.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "));
-        let msg = if combined.trim().is_empty() { "Remote Colab bootstrap failed".into() } else { combined.trim().to_string() };
+        let msg = "Remote Colab bootstrap failed. Check hardware, context and model access.";
         rollback_colab_session_on_failure(&colab, &session_name, &state, "model", &msg, created_by_koino);
         return;
     }
@@ -1055,6 +1065,9 @@ fn start_runtime_with_target(
             g.vram_total_mb=v["after"]["total_mib"].as_u64();g.vram_free_mb=v["after"]["free_mib"].as_u64();
             drop(g);*state.lab.hw.lock().unwrap()=v;
         }
+    }
+    if state.lab.hw.lock().unwrap()["after"].is_null(){
+        rollback_colab_session_on_failure(&colab,&session_name,&state,"model","No valid bootstrap report",created_by_koino);return
     }
     let actual=state.lab.hw.lock().unwrap()["after"]["gpu"].as_str().map(str::to_string);
     update_step(&state, &boot_task_id, "model", "done", "Model ready");
@@ -1100,22 +1113,17 @@ fn spawn_ssh_tunnel(
 ) -> Result<(), String> {
     let ssh_bin = find_binary("ssh").ok_or("OpenSSH client not found")?;
     let (priv_key, pub_key) = ensure_koino_ssh_key(&state.data_dir)?;
-    let (pythonpath, keyring_file) = ensure_colab_keyring_env(&state.data_dir);
-    let proxy_cmd = format!(
-        "env PYTHON_KEYRING_BACKEND=koino_keyring.PrivateFileKeyring PYTHONPATH=\"{}\" KOINO_KEYRING_FILE=\"{}\" \"{}\" ssh --proxy-mode --colab-internal-mode cmd -i \"{}\" -s {}",
-        pythonpath,
-        keyring_file,
-        colab_bin.display(),
-        pub_key.display(),
-        session_name
-    );
+    // Environment substitution keeps paths with spaces out of SSH's option parser.
+    let proxy_cmd = r#""$KOINO_CLI" ssh --proxy-mode --colab-internal-mode cmd -i "$KOINO_PUB" -s "$KOINO_SESSION""#;
+    if probe_tcp(llm_upstream) || (with_tts && probe_tcp(tts_upstream)){return Err("Forwarding port already occupied".into())}
     let mut args = vec![
-        "-N".to_string(),
+        "-N".to_string(), "-F".into(), "/dev/null".into(),
+        "-o".into(),"BatchMode=yes".into(),"-o".into(),"ConnectTimeout=35".into(),
         "-i".to_string(), priv_key.display().to_string(),
         "-o".to_string(), "IdentitiesOnly=yes".to_string(),
         "-o".to_string(), "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(), "ServerAliveInterval=30".to_string(),
-        "-o".to_string(), format!("UserKnownHostsFile={}",state.data_dir.join(format!("known-{}",session_name)).display()),
+        "-o".to_string(), format!("UserKnownHostsFile=known-{session_name}"),
         "-o".to_string(), "StrictHostKeyChecking=accept-new".to_string(),
         "-o".to_string(), "LogLevel=ERROR".to_string(),
         "-o".to_string(), format!("ProxyCommand={proxy_cmd}"),
@@ -1127,23 +1135,35 @@ fn spawn_ssh_tunnel(
     }
     args.push("root@colab-koino".to_string());
 
-    let child = Command::new(ssh_bin)
-        .env("PATH", augmented_path())
+    let mut child = colab_command(&ssh_bin,&state.data_dir)
+        .current_dir(&state.data_dir)
+        .env("KOINO_CLI",colab_bin).env("KOINO_PUB",pub_key).env("KOINO_SESSION",session_name)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed starting SSH tunnel: {e}"))?;
-    *state.tunnel_child_pid.lock().expect("pid") = Some(child.id());
-
-    for _ in 0..40 {
+    for _ in 0..180 {
+        if let Ok(Some(status))=child.try_wait(){
+            use std::io::Read;
+            let mut diagnostic=String::new();
+            if let Some(mut log)=child.stderr.take(){let _=log.read_to_string(&mut diagnostic);}
+            let cause=["Host key verification failed","Permission denied","Connection closed","Operation timed out","Address already in use","Could not resolve","Bad configuration","Connection refused","No such file","429","502","403","404"].into_iter().find(|msg|diagnostic.contains(msg)).unwrap_or("bridge unavailable");
+            return Err(format!("SSH {status} / {cause}"))
+        }
+        if state.lab.cancel.load(Ordering::SeqCst){break}
         if probe_tcp(llm_upstream) {
+            *state.tunnel_child.lock().unwrap()=Some(child);
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("SSH tunnel opened but local upstream port did not respond in time.".to_string())
+    let _=child.kill();let _=child.wait();
+    Err("SSH handshake timed out or cancelled".into())
+}
+fn end_tunnel(s:&SharedState){
+    if let Some(mut child)=s.tunnel_child.lock().unwrap().take(){let _=child.kill();let _=child.wait();}
 }
 
 pub fn healthy(s:&SharedState)->bool{
@@ -1161,7 +1181,7 @@ pub fn stop_runtime(state:Arc<SharedState>){
     if state.lab.busy(){state.push_log("Requests still active");return}
     crate::lab::phase(&state,"stopping");
     state.inner.lock().unwrap().state=ServerState::Stopping;
-    if let Some(pid)=state.tunnel_child_pid.lock().unwrap().take(){let _=Command::new("/bin/kill").args(["-TERM",&pid.to_string()]).status();}
+    end_tunnel(&state);
     if lease.is_some() && let Some(bin)=find_binary("colab") && let Ok(o)=crate::lab::run(colab_command(&bin,&state.data_dir).arg("usage"),15) && o.status.success(){
         parse_colab_usage(&String::from_utf8_lossy(&o.stdout),&state);crate::cost::sample(&state)
     }
