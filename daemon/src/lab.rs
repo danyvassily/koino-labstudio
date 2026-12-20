@@ -201,7 +201,11 @@ impl Drop for Permit{
         s.lab.wake_cv.notify_all();
     }
 }
+#[allow(dead_code)]
 pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:bool)->Result<Permit,&'static str>{
+    admit_with_wake(s,socket,client,local,true)
+}
+pub fn admit_with_wake(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:bool,key_allow_wake:bool)->Result<Permit,&'static str>{
     let p=s.lab.policy.lock().unwrap().clone();
     if s.lab.pending.fetch_add(1,SeqCst)>=p.queue{
         s.lab.pending.fetch_sub(1,SeqCst);return Err("queue full")
@@ -224,7 +228,7 @@ pub fn admit(s:&Arc<SharedState>,socket:&std::net::TcpStream,client:&str,local:b
                     return Ok(Permit(s.clone(),client.into()))
                 }
             }else if mode==ServerState::Stopped && !requested{
-                if !s.config.read().unwrap().auto_wake||!allowed(s,true){return Err("wake not authorized")}
+                if !key_allow_wake||!s.config.read().unwrap().auto_wake||!allowed(s,true){return Err("wake not authorized")}
                 requested=true;
                 if !s.lab.waking.swap(true,SeqCst){
                     let st=s.clone();

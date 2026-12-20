@@ -85,7 +85,10 @@ fn preset_score(preset_id: &str, use_case: &str, prefer_uncensored: bool) -> (f6
         ("content", "qwen3-8b-q4") => 80.0,
         ("content", "qwen3-4b-q4") => 64.0,
 
-        ("multimodal", "qwen25-vl-7b") => 98.0,
+        ("multimodal", "gemma4-26b-a4b-it") => 100.0,
+        ("multimodal", "gemma4-12b-it") => 99.0,
+        ("multimodal", "gemma4-e4b-it") => 95.0,
+        ("multimodal", "qwen25-vl-7b") => 92.0,
         ("multimodal", "qwen35-9b-q8") => 60.0,
         ("multimodal", "qwen3-8b-q4") => 55.0,
         ("multimodal", _) => 35.0,
@@ -118,6 +121,10 @@ fn preset_score(preset_id: &str, use_case: &str, prefer_uncensored: bool) -> (f6
         ("agents", "qwen35-9b-q8") => (
             "Contexte natif 262K, Q8_0 précis et appels d'outils Hermès validés sur T4 High-RAM.",
             "Native 262K context, crisp Q8_0 weights, and Hermes tool calling validated on T4 High-RAM.",
+        ),
+        ("multimodal", "gemma4-12b-it") | ("multimodal", "gemma4-e4b-it") | ("multimodal", "gemma4-26b-a4b-it") => (
+            "Gemma 4 multimodal natif avec chargement automatique du projecteur vision mmproj (idéal pour Freefall).",
+            "Native multimodal Gemma 4 with automatic mmproj vision projector loading (ideal for Freefall).",
         ),
         ("multimodal", "qwen25-vl-7b") => (
             "Seul preset vision-langage dédié (projecteur mmproj requis pour analyser les images).",
@@ -424,7 +431,7 @@ mod tests {
             }
         }
         let vl = recommend_setup(&st, &json!({"gpu": "T4", "use_case": "multimodal"}));
-        assert_eq!(vl["recommendations"][0]["preset_id"], "qwen25-vl-7b");
+        assert_eq!(vl["recommendations"][0]["preset_id"], "gemma4-12b-it");
         let _ = fs::remove_dir_all(dir);
     }
 

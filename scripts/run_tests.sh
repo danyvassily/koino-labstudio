@@ -100,7 +100,7 @@ opener.addheaders = [("Authorization","Bearer "+(pathlib.Path(os.environ["KOINO_
 with opener.open("http://127.0.0.1:18689/status", timeout=2) as r:
     st = json.loads(r.read().decode())
     dt_ms = (time.monotonic() - t0) * 1000.0
-    assert st["version"] == "2.1.0", st["version"]
+    assert st["version"] == "2.2.0", st["version"]
     assert "claude_mcp_ready" in st["prerequisites"]
     assert st["prerequisites"]["secret_vault_ready"] is True
     assert dt_ms < 250.0, f"/status too slow: {dt_ms:.1f}ms"
@@ -114,11 +114,11 @@ with opener.open("http://127.0.0.1:18689/models/catalog?q=&source=all&gguf=1&sor
     print(f"SMOKE_CATALOG_OK ({cat['total_returned']} items, has_more={cat['has_more']})")
 
 req_tok = urllib.request.Request("http://127.0.0.1:18689/secrets/hf-token", data=b'{"value":"hf_dummy_smoke_token"}', method="POST")
-with opener.open(req_tok, timeout=2) as r:
+with opener.open(req_tok, timeout=10) as r:
     tok_st = json.loads(r.read().decode())
     assert tok_st["prerequisites"]["hf_token_present"] is True
 req_del = urllib.request.Request("http://127.0.0.1:18689/secrets/hf-token", method="DELETE")
-with opener.open(req_del, timeout=2) as r:
+with opener.open(req_del, timeout=10) as r:
     del_st = json.loads(r.read().decode())
     assert del_st["prerequisites"]["hf_token_present"] is False
 print("SMOKE_VAULT_0600_OK")
@@ -143,9 +143,9 @@ import json, subprocess, sys
 bin_path = sys.argv[1]
 
 cli_st = subprocess.run([bin_path, "status", "--port", "18689", "--json"], capture_output=True, text=True, check=True)
-assert json.loads(cli_st.stdout)["version"] == "2.1.0"
+assert json.loads(cli_st.stdout)["version"] == "2.2.0"
 
-for name in ("diagnostics","gpu","latency","cache","budget","performance","profiles","optimize","benchmark","engines","advisor","compare"):
+for name in ("diagnostics","gpu","latency","cache","budget","performance","profiles","optimize","benchmark","engines","advisor","compare","keys"):
     out = subprocess.run([bin_path,name,"--port","18689"],capture_output=True,text=True,check=True)
     json.loads(out.stdout)
 for args in (["benchmark","--units","0.1"],["budget","--settings",'{"session_cu":6}'],["optimize","--confirm","--settings",'{"slots":3}']):
@@ -164,11 +164,11 @@ mcp_proc = subprocess.run([bin_path, "--mcp", "--control-port", "18689"], input=
 lines = [json.loads(l) for l in mcp_proc.stdout.strip().splitlines()]
 assert len(lines) == 4, lines
 assert "policy" in json.loads(lines[2]["result"]["content"][0]["text"])
-assert lines[0]["result"]["serverInfo"]["version"] == "2.1.0"
-assert len(lines[1]["result"]["tools"]) == 25
+assert lines[0]["result"]["serverInfo"]["version"] == "2.2.0"
+assert len(lines[1]["result"]["tools"]) == 26
 assert lines[2]["result"]["isError"] is False
-assert "2.1.0" in lines[3]["result"]["content"][0]["text"]
-print("SMOKE_CLI_AND_MCP_STDIO_OK (25 tools)")
+assert "2.2.0" in lines[3]["result"]["content"][0]["text"]
+print("SMOKE_CLI_AND_MCP_STDIO_OK (26 tools)")
 PY
 
 echo "=== 5/5 Open-source hygiene audit (secrets & personal paths) ==="

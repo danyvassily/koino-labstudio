@@ -135,7 +135,11 @@ def resolve_hf_downloads(repo: str, filename: str):
     rev = meta.get("sha") or "main"
 
     if filename.lower() == "auto":
-        ggufs = [s for s in siblings if s.get("rfilename", "").lower().endswith(".gguf")]
+        ggufs = [
+            s for s in siblings
+            if s.get("rfilename", "").lower().endswith(".gguf")
+            and "mmproj" not in s.get("rfilename", "").lower()
+        ]
         if not ggufs:
             raise RuntimeError(
                 f"No .gguf file found in '{repo}' (llama-server requires GGUF weights). "
@@ -188,6 +192,45 @@ def resolve_hf_file(repo: str, filename: str):
     return resolve_hf_downloads(repo, filename)[0]
 
 
+def resolve_hf_mmproj(repo: str):
+    """Find companion vision projector (`mmproj*.gguf`) for multimodal Hugging Face repos."""
+    if repo.startswith("http://") or repo.startswith("https://"):
+        return None
+    api_url = f"https://huggingface.co/api/models/{repo}?blobs=true"
+    try:
+        with urllib.request.urlopen(_request_with_optional_hf_auth(api_url), timeout=30) as f:
+            meta = json.load(f)
+    except Exception:
+        return None
+    siblings = meta.get("siblings", [])
+    rev = meta.get("sha") or "main"
+    mmprojs = [
+        s for s in siblings
+        if s.get("rfilename", "").lower().endswith(".gguf")
+        and "mmproj" in s.get("rfilename", "").lower()
+    ]
+    if not mmprojs:
+        return None
+
+    def _rank(sib):
+        rf = sib["rfilename"].lower()
+        sz = int(sib.get("size") or (sib.get("lfs") or {}).get("size") or 0)
+        if rf == "mmproj-f16.gguf" or ("f16" in rf and "bf16" not in rf):
+            return (0, sz)
+        if rf == "mmproj-bf16.gguf" or "bf16" in rf:
+            return (1, sz)
+        if "q8_0" in rf:
+            return (2, sz)
+        return (3, sz)
+
+    mmprojs.sort(key=_rank)
+    best = mmprojs[0]
+    rf = best["rfilename"]
+    sz = best.get("size") or (best.get("lfs") or {}).get("size") or 0
+    sh = (best.get("lfs") or {}).get("sha256")
+    return (f"https://huggingface.co/{repo}/resolve/{rev}/{rf}", rf, int(sz), sh)
+
+
 def prepare_tts():
     py = sys.executable
     check_imports = "import torch, qwen_tts, soundfile, fastapi, uvicorn"
@@ -237,11 +280,13 @@ def start_servers():
     MODELS_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     total_vram, _, has_gpu = probe_gpu()
     downloads = resolve_hf_downloads(MODEL_REPO, MODEL_FILE)
+    mmproj_entry = resolve_hf_mmproj(MODEL_REPO)
+    stage_list = downloads + ([mmproj_entry] if mmproj_entry else [])
     import smart_cache
     print("KOINO_STAGE downloading",flush=True)
     with ThreadPoolExecutor(3 if ENABLE_TTS else 2) as pool:
         fut_bin = pool.submit(ensure_llama_server, has_gpu)
-        fut_model = pool.submit(smart_cache.stage, MODELS_DIR, MODEL_REPO, downloads, policy, _request_with_optional_hf_auth)
+        fut_model = pool.submit(smart_cache.stage, MODELS_DIR, MODEL_REPO, stage_list, policy, _request_with_optional_hf_auth)
         fut_tts = pool.submit(prepare_tts) if ENABLE_TTS else None
         exe, env = fut_bin.result()
         target_dir, cache_report = fut_model.result()
@@ -282,6 +327,13 @@ def start_servers():
     ]
     if SESSION_KEY_FILE.exists():
         params += ["--api-key-file", str(SESSION_KEY_FILE)]
+    mmproj_used = None
+    if mmproj_entry and ("--mmproj" in flags or "-mm " in flags):
+        mmproj_path = target_dir / Path(mmproj_entry[1]).name
+        if mmproj_path.is_file():
+            params += ["--mmproj", str(mmproj_path)]
+            mmproj_used = mmproj_entry[1]
+            print(f"KOINO_VISION_MMPROJ {mmproj_used}", flush=True)
 
     llm_log = BASE_DIR / "llama-server.log"
     with llm_log.open("wb") as lf:
@@ -351,7 +403,7 @@ while (base/'llm.pid').read_text() == pid and Path('/proc',pid).exists():
 """
     sp.Popen([sys.executable,'-c',sampler,str(BASE_DIR),str(proc.pid)],cwd='/content',
              env=env,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
-    report=dict(voice_ready=tts_ready,cache=cache_report,before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
+    report=dict(voice_ready=tts_ready,vision_mmproj=mmproj_used,cache=cache_report,before=hw,after=after,model=meta,plan=tuning,load_s=llm_ready-loading,cold_s=time.monotonic()-cold)
     print("KOINO_REPORT "+json.dumps(report,separators=(',',':')),flush=True)
 
 

@@ -179,6 +179,16 @@ enum L10n {
         case "comp.winner": return isFr ? "Recommandation" : "Recommended"
         case "failover.title": return isFr ? "Secours automatique & Smart Router" : "Auto-Failover & Smart Router"
         case "failover.active": return isFr ? "Secours actif" : "Failover armed"
+        case "keys.title": return isFr ? "Gestionnaire de clés API par logiciel" : "Per-App API Key Manager"
+        case "keys.subtitle": return isFr
+            ? "Crée une clé sk-koino-... dédiée pour Freefall, Cursor, n8n ou tout client compatible OpenAI (stockée en hash SHA-256, fichier local 0600)."
+            : "Create dedicated sk-koino-... keys for Freefall, Cursor, n8n, or any OpenAI-compatible app (stored as SHA-256 hashes in a local 0600 file)."
+        case "keys.create": return isFr ? "Créer une clé API" : "Create API Key"
+        case "keys.revoke": return isFr ? "Révoquer" : "Revoke"
+        case "keys.copy.config": return isFr ? "Copier config OpenAI" : "Copy OpenAI Config"
+        case "keys.once": return isFr
+            ? "Copie cette clé maintenant : elle ne sera plus affichée."
+            : "Copy this key now — it will not be shown again."
         default: return key
         }
     }

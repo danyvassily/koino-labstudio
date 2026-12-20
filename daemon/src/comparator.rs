@@ -723,8 +723,25 @@ mod tests {
         thread::spawn(move || {
             for stream in listener.incoming().flatten().take(2) {
                 let mut s = stream;
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                let mut reader = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut cl = 0usize;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        cl = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                if cl > 0 {
+                    let mut body_in = vec![0u8; cl];
+                    let _ = reader.read_exact(&mut body_in);
+                }
                 let mut resp_json = json!({
                     "choices": [{"message": {"role": "assistant", "content": reply}}],
                     "usage": {"prompt_tokens": 12, "completion_tokens": 18}

@@ -31,6 +31,8 @@ struct ConnectorsView: View {
                     endpointPill("Local Key", controller.status?.gatewayKeyPreview ?? "sk-koino-••••")
                 }
 
+                ApiKeysView(controller: controller)
+
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")

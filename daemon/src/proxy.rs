@@ -211,16 +211,64 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     }
     let _ = client.set_read_timeout(None);
 
-    let (intent, endpoint, client_name) = extract_request_meta(&initial_buf);
+    let (intent, endpoint, detected_client_name) = extract_request_meta(&initial_buf);
     if initial_buf.is_empty() { return; }
-    let authorized = find_header_end(&initial_buf).is_some_and(|end| {
-        String::from_utf8_lossy(&initial_buf[..end]).lines().skip(1).any(|line| {
-            line.split_once(':').is_some_and(|(k, v)| {
-                k.eq_ignore_ascii_case("authorization")
-                    && v.trim().strip_prefix("Bearer ") == Some(state.gateway_key.as_str())
-            })
-        })
+    let provided_token = find_header_end(&initial_buf).and_then(|end| {
+        let head = String::from_utf8_lossy(&initial_buf[..end]).into_owned();
+        let mut x_api_key: Option<String> = None;
+        for line in head.lines().skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("authorization")
+                    && let Some(tok) = val.strip_prefix("Bearer ")
+                {
+                    return Some(tok.trim().to_string());
+                }
+                if key.eq_ignore_ascii_case("x-api-key") && !val.is_empty() {
+                    x_api_key = Some(val.to_string());
+                }
+            }
+        }
+        x_api_key
     });
+    let is_tts = kind == ProxyKind::Tts;
+    let auth_outcome = match provided_token.as_deref() {
+        Some(tok) => state
+            .api_keys
+            .lock()
+            .unwrap()
+            .authenticate(tok, &state.gateway_key, is_tts),
+        None => crate::api_keys::AuthOutcome::Unauthorized,
+    };
+    let (authorized, api_key_id, client_name, key_allow_wake, key_allow_external) = match auth_outcome {
+        crate::api_keys::AuthOutcome::Primary => (true, None, detected_client_name, true, true),
+        crate::api_keys::AuthOutcome::AppKey {
+            id,
+            name,
+            allow_wake,
+            allow_external_failover,
+        } => (true, Some(id), name, allow_wake, allow_external_failover),
+        crate::api_keys::AuthOutcome::Forbidden(reason) => {
+            let body = serde_json::json!({"error": {"message": reason}}).to_string();
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = client.write_all(resp.as_bytes());
+            return;
+        }
+        crate::api_keys::AuthOutcome::RateLimited => {
+            let body = r#"{"error":{"message":"API key rate limit exceeded"}}"#;
+            let resp = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = client.write_all(resp.as_bytes());
+            return;
+        }
+        crate::api_keys::AuthOutcome::Unauthorized => (false, None, detected_client_name, false, false),
+    };
     if !authorized && endpoint == "/health" && initial_buf.starts_with(b"GET ") {
         // Never forward anonymous traffic or append a private upstream credential.
         let g=state.inner.lock().unwrap();
@@ -260,7 +308,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
     };
     let upstream_addr: SocketAddr = ([127, 0, 0, 1], upstream_port).into();
 
-    let privacy_local_only = find_header_end(&initial_buf).is_some_and(|end| {
+    let privacy_local_only = !key_allow_external || find_header_end(&initial_buf).is_some_and(|end| {
         String::from_utf8_lossy(&initial_buf[..end]).lines().any(|line| {
             line.split_once(':').is_some_and(|(k, v)| {
                 k.eq_ignore_ascii_case("x-koino-privacy") && v.trim().eq_ignore_ascii_case("local")
@@ -270,7 +318,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
 
     let admission=Instant::now();
     let _admission=if intent==RequestIntent::Inference{
-        match crate::lab::admit(&state,&client,&client_name,local){
+        match crate::lab::admit_with_wake(&state,&client,&client_name,local,key_allow_wake){
             Ok(permit)=>Some(permit),
             Err(msg)=>{
                 if kind == ProxyKind::Llm
@@ -324,6 +372,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
             intent == RequestIntent::Inference,
             channel,
             &client_name,
+            api_key_id.as_deref(),
             &endpoint,
             [received, admission, dialing],
         );
@@ -358,6 +407,7 @@ fn handle_client(mut client: TcpStream, state: Arc<SharedState>, kind: ProxyKind
                 intent == RequestIntent::Inference,
                 channel,
                 &client_name,
+                api_key_id.as_deref(),
                 &endpoint,
                 [received, admission, dialing],
             );
@@ -510,6 +560,7 @@ struct ActiveInferenceGuard {
     state: Arc<SharedState>,
     channel: String,
     client_name: String,
+    api_key_id: Option<String>,
     endpoint: String,
     started: Instant,
     inspector: ResponseTokenInspector,
@@ -517,12 +568,13 @@ struct ActiveInferenceGuard {
 }
 
 impl ActiveInferenceGuard {
-    fn new(state: Arc<SharedState>, channel: &str, client_name: &str, endpoint: &str) -> Self {
+    fn new(state: Arc<SharedState>, channel: &str, client_name: &str, api_key_id: Option<&str>, endpoint: &str) -> Self {
         state.begin_inference_request(channel, client_name, endpoint);
         Self {
             state,
             channel: channel.to_string(),
             client_name: client_name.to_string(),
+            api_key_id: api_key_id.map(str::to_string),
             endpoint: endpoint.to_string(),
             started: Instant::now(),
             inspector: ResponseTokenInspector::new(),
@@ -547,6 +599,13 @@ impl ActiveInferenceGuard {
             "prompt":metrics.prompt_tokens,"completion":metrics.completion_tokens,"reasoning":i.reason,
             "drafted":i.drafted,"accepted":i.accepted,"native_tps":(i.predicted_per_second_tenths>0).then_some(i.predicted_per_second_tenths as f64/10.)}));
         log.truncate(100);drop(log);
+        if let Some(ref kid) = self.api_key_id {
+            self.state
+                .api_keys
+                .lock()
+                .unwrap()
+                .record_usage(kid, metrics.prompt_tokens, metrics.completion_tokens);
+        }
         self.state.finish_inference_request(
             &self.channel,
             &self.client_name,
@@ -805,6 +864,7 @@ fn pipe_keepalive(
     track_inference: bool,
     channel: &str,
     client_name: &str,
+    api_key_id: Option<&str>,
     endpoint: &str,
     stages: [Instant; 3],
 ) -> bool {
@@ -844,7 +904,7 @@ fn pipe_keepalive(
         let mut inspector = ResponseTokenInspector::new();
         inspector.stages = stages;
         let mut guard_opt = if track_inference {
-            let mut guard = ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, endpoint);
+            let mut guard = ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, api_key_id, endpoint);
             guard.inspector.stages = stages;
             Some(guard)
         } else {
@@ -938,6 +998,7 @@ fn pipe_bidirectional(
     track_inference: bool,
     channel: &str,
     client_name: &str,
+    api_key_id: Option<&str>,
     endpoint: &str,
     stages:[Instant;3],
 ) {
@@ -954,7 +1015,7 @@ fn pipe_bidirectional(
     });
 
     let mut guard_opt = if track_inference {
-        let mut guard=ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, endpoint);
+        let mut guard=ActiveInferenceGuard::new(Arc::clone(&state), channel, client_name, api_key_id, endpoint);
         guard.inspector.stages=stages;
         Some(guard)
     } else {

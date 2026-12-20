@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0 — 2026-12-20
+### Added
+- **Gemma 4 Vision presets & automatic `--mmproj` loading**: Added `gemma4-12b-it` (180 MB `mmproj`), `gemma4-e4b-it`, and `gemma4-26b-a4b-it` presets. `koino_colab_server.py` skips `mmproj` when resolving the primary GGUF and automatically stages + passes `--mmproj` for vision repos.
+- **Per-App API Key Manager**: Pure-Rust FIPS 180-4 SHA-256 hash-only storage (`secrets/api_keys.json`, `0600`), one-time key reveal (`sk-koino-<app>-...`), `Authorization: Bearer` and `X-API-Key` auth in `proxy.rs`, per-key LLM/TTS/wake/external-failover scopes, 60s sliding-window RPM rate limit (`429`), live per-key request/token counters, pause/revoke, native `ApiKeysView` inside **Connecteurs**, `/keys` control routes, CLI `koino keys`, and MCP tool `koino_keys` (**26 tools**). Primary `gateway.key` remains 100% backward compatible.
+
 ## 2.1.0 — 2026-12-20
 ### Added
 - **Configuration Advisor (« Trouver ma meilleure configuration »)**: `GET/POST /lab/advisor`, `koino advisor`, MCP `koino_advisor`, and native `ConfigAdvisorView` sheet covering 6 use cases (`coding`, `assistant`, `reasoning`, `content`, `agents`, `multimodal`) across `T4`, `L4`, `G4`, `A100`, `H100`, `CPU`, and `MAC_LOCAL`. Clearly labels **Mesuré** vs **Estimé** and filters overflowing VRAM candidates.

@@ -225,6 +225,7 @@ fn mcp_tools_list_json() -> String {
             "profiles"=>("List tuning profiles and active settings.",json!({})),
             "advisor"=>("Find the best model, quantization, context and runtime settings for a GPU and use case (labels measured vs estimated).",json!({"gpu":{"type":"string"},"use_case":{"enum":["coding","assistant","reasoning","content","agents","multimodal"]},"prefer_uncensored":{"type":"boolean"},"enable_tts":{"type":"boolean"},"budget_tier":{"enum":["eco","balanced","performance"]}})),
             "compare"=>("Return the measured model comparison matrix and use-case winner, or run a live side-by-side comparison when prompt & targets are supplied.",json!({"use_case":{"type":"string"},"prompt":{"type":"string"},"max_tokens":{"type":"integer"},"targets":{"type":"array"}})),
+            "keys"=>("List per-app API keys (hashes never returned). Creating or revoking requires confirmed=true.",json!({"create":{"type":"string"},"revoke":{"type":"string"},"allow_llm":{"type":"boolean"},"allow_tts":{"type":"boolean"},"allow_wake":{"type":"boolean"},"allow_external_failover":{"type":"boolean"},"rate_limit_rpm":{"type":"integer"},"confirmed":{"type":"boolean"}})),
             _=>("Read the performance dashboard.",json!({}))
         };
         list["tools"].as_array_mut().unwrap().push(json!({"name":format!("koino_{cmd}"),"description":description,
@@ -233,13 +234,30 @@ fn mcp_tools_list_json() -> String {
     list.to_string()
 }
 
-const LAB_COMMANDS:[&str;13]=["diagnostics","gpu","cache","budget","latency","performance","recommend","profiles","benchmark","optimize","engines","advisor","compare"];
+const LAB_COMMANDS:[&str;14]=["diagnostics","gpu","cache","budget","latency","performance","recommend","profiles","benchmark","optimize","engines","advisor","compare","keys"];
 fn lab_command(cmd:&str,args:&serde_json::Value,port:u16)->(bool,String){
     use serde_json::{Value,json};
     let get=|path:&str|call_daemon_api(port,"GET",path,None,8000);
     let post=|path:&str,value:&Value|call_daemon_api(port,"POST",path,Some(&value.to_string()),8000);
     let arg=|k:&str|percent_encode(args[k].as_str().unwrap_or(""));
     match cmd {
+        "keys" if args.get("create").and_then(|v|v.as_str()).is_some_and(|s|!s.trim().is_empty())=>{
+            if args["confirmed"]!=true{return (false,"Explicit confirmation required to create an API key".into())}
+            let body=json!({
+                "name":args["create"],
+                "allow_llm":args.get("allow_llm").and_then(|v|v.as_bool()).unwrap_or(true),
+                "allow_tts":args.get("allow_tts").and_then(|v|v.as_bool()).unwrap_or(false),
+                "allow_wake":args.get("allow_wake").and_then(|v|v.as_bool()).unwrap_or(false),
+                "allow_external_failover":args.get("allow_external_failover").and_then(|v|v.as_bool()).unwrap_or(false),
+                "rate_limit_rpm":args.get("rate_limit_rpm").and_then(|v|v.as_u64()).unwrap_or(0)
+            });
+            return post("/keys",&body)
+        },
+        "keys" if args.get("revoke").and_then(|v|v.as_str()).is_some_and(|s|!s.trim().is_empty())=>{
+            if args["confirmed"]!=true{return (false,"Explicit confirmation required to revoke an API key".into())}
+            return post("/keys/revoke",&json!({"id":args["revoke"]}))
+        },
+        "keys"=>return get("/keys"),
         "advisor"=>return post("/lab/advisor",args),
         "compare" if args.get("prompt").and_then(|v|v.as_str()).is_some_and(|s|!s.trim().is_empty())=>{
             return call_daemon_api(port,"POST","/lab/compare",Some(&args.to_string()),120_000)
@@ -284,7 +302,7 @@ fn lab_flags(rest:&[String])->Result<serde_json::Value,String>{
             "--tts"=>value["enable_tts"]=true.into(),
             "--json"=>(),
             "--port"|"--control-port"=>{args.next().ok_or("Missing port")?;},
-            "--task"|"--privacy"|"--name"|"--gpu"|"--use-case"|"--budget-tier"|"--prompt"=>{
+            "--task"|"--privacy"|"--name"|"--gpu"|"--use-case"|"--budget-tier"|"--prompt"|"--create"|"--revoke"=>{
                 let key=flag[2..].replace('-',"_" );
                 value[key.as_str()]=args.next().ok_or("Missing option value")?.clone().into()
             },

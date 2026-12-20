@@ -99,6 +99,42 @@ class TestColabBootstrap(unittest.TestCase):
         ])
         self.assertEqual(sum(d[2] for d in downloads), 5300)
 
+    def test_auto_skips_mmproj_and_resolve_hf_mmproj_prefers_f16(self):
+        mod = load_colab_server()
+        fake_meta = {
+            "sha": "rev42",
+            "siblings": [
+                {"rfilename": "mmproj-F32.gguf", "size": 210000000, "lfs": {"sha256": "f32"}},
+                {"rfilename": "mmproj-BF16.gguf", "size": 180000000, "lfs": {"sha256": "bf16"}},
+                {"rfilename": "mmproj-F16.gguf", "size": 180000000, "lfs": {"sha256": "f16"}},
+                {"rfilename": "gemma-4-12b-it-Q4_K_M.gguf", "size": 7120000000, "lfs": {"sha256": "main"}},
+            ],
+        }
+
+        def _fake_open(*args, **kwargs):
+            resp = io.BytesIO(json.dumps(fake_meta).encode("utf-8"))
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = lambda s, *a: False
+            return resp
+
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=_fake_open):
+            downloads = mod.resolve_hf_downloads("unsloth/gemma-4-12b-it-GGUF", "auto")
+            mm = mod.resolve_hf_mmproj("unsloth/gemma-4-12b-it-GGUF")
+
+        self.assertEqual(downloads[0][1], "gemma-4-12b-it-Q4_K_M.gguf")
+        self.assertIsNotNone(mm)
+        self.assertEqual(mm[1], "mmproj-F16.gguf")
+        self.assertEqual(mm[3], "f16")
+
+        empty_meta = {"sha": "rev1", "siblings": [{"rfilename": "model-Q4_K_M.gguf", "size": 100}]}
+        def _empty_open(*args, **kwargs):
+            resp = io.BytesIO(json.dumps(empty_meta).encode("utf-8"))
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = lambda s, *a: False
+            return resp
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=_empty_open):
+            self.assertIsNone(mod.resolve_hf_mmproj("org/text-only-GGUF"))
+
 
 class TestPrivateFileKeyring(unittest.TestCase):
     def test_roundtrip_is_0600_and_never_uses_macos_keychain(self):

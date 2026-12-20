@@ -380,6 +380,61 @@ final class StudioController {
         return obj
     }
 
+    private func keysRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        guard let url = URL(string: "http://127.0.0.1:\(controlPort)\(path)") else {
+            throw URLError(.badURL)
+        }
+        var req = signed(url)
+        req.httpMethod = method
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await session.data(for: req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let http = resp as? HTTPURLResponse else { throw URLError(.cannotParseResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "KOINO", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: obj["error"] as? String ?? "HTTP \(http.statusCode)"])
+        }
+        return obj
+    }
+
+    func fetchApiKeys() async throws -> [[String: Any]] {
+        let res = try await keysRequest("/keys")
+        return res["keys"] as? [[String: Any]] ?? []
+    }
+
+    func createApiKey(
+        name: String,
+        allowLlm: Bool,
+        allowTts: Bool,
+        allowWake: Bool,
+        allowExternalFailover: Bool,
+        rateLimitRpm: Int
+    ) async throws -> [String: Any] {
+        try await keysRequest("/keys", method: "POST", body: [
+            "name": name,
+            "allow_llm": allowLlm,
+            "allow_tts": allowTts,
+            "allow_wake": allowWake,
+            "allow_external_failover": allowExternalFailover,
+            "rate_limit_rpm": rateLimitRpm,
+        ])
+    }
+
+    func updateApiKey(id: String, fields: [String: Any]) async throws -> [[String: Any]] {
+        var payload = fields
+        payload["id"] = id
+        let res = try await keysRequest("/keys/update", method: "POST", body: payload)
+        return res["keys"] as? [[String: Any]] ?? []
+    }
+
+    func revokeApiKey(id: String) async throws -> [[String: Any]] {
+        let res = try await keysRequest("/keys/revoke", method: "POST", body: ["id": id])
+        return res["keys"] as? [[String: Any]] ?? []
+    }
+
     func searchCatalog(
         query: String,
         source: String = "all",

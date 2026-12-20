@@ -31,6 +31,50 @@ pub fn handle_control_connection(mut stream: TcpStream, state: Arc<SharedState>)
 
     match (method.as_str(), path) {
         ("GET", "/health") => write_json(&mut stream, 200, "OK", "{\"ok\":true}"),
+        ("GET", "/keys") => {
+            let json = state.api_keys.lock().unwrap().list_public_json();
+            write_json(&mut stream, 200, "OK", &json.to_string());
+        }
+        ("POST", "/keys") => {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let name = v["name"].as_str().unwrap_or("");
+            let allow_llm = v.get("allow_llm").and_then(|x| x.as_bool()).unwrap_or(true);
+            let allow_tts = v.get("allow_tts").and_then(|x| x.as_bool()).unwrap_or(false);
+            let allow_wake = v.get("allow_wake").and_then(|x| x.as_bool()).unwrap_or(false);
+            let allow_ext = v.get("allow_external_failover").and_then(|x| x.as_bool()).unwrap_or(false);
+            let rpm = v.get("rate_limit_rpm").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let expires_days = v.get("expires_in_days").and_then(|x| x.as_u64());
+            match state.api_keys.lock().unwrap().create(name, allow_llm, allow_tts, allow_wake, allow_ext, rpm, expires_days) {
+                Ok((raw_key, record)) => {
+                    let resp = serde_json::json!({
+                        "ok": true,
+                        "api_key": raw_key,
+                        "record": record,
+                    });
+                    state.push_log(&format!("Created API key for '{}' (stored as SHA-256 hash).", record["name"].as_str().unwrap_or("app")));
+                    write_json(&mut stream, 201, "Created", &resp.to_string());
+                }
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &serde_json::json!({"ok": false, "error": e}).to_string()),
+            }
+        }
+        ("POST", "/keys/update") => {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            match state.api_keys.lock().unwrap().update(&v) {
+                Ok(keys) => write_json(&mut stream, 200, "OK", &keys.to_string()),
+                Err(e) => write_json(&mut stream, 400, "Bad Request", &serde_json::json!({"ok": false, "error": e}).to_string()),
+            }
+        }
+        ("POST", "/keys/revoke") | ("DELETE", "/keys") => {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let id = v["id"].as_str().map(String::from).or_else(|| query_param(query, "id")).unwrap_or_default();
+            match state.api_keys.lock().unwrap().revoke(&id) {
+                Ok(keys) => {
+                    state.push_log("Revoked an application API key.");
+                    write_json(&mut stream, 200, "OK", &keys.to_string());
+                }
+                Err(e) => write_json(&mut stream, 404, "Not Found", &serde_json::json!({"ok": false, "error": e}).to_string()),
+            }
+        }
         ("POST","/context/preview")=>{
             let value=serde_json::from_str(&body).unwrap_or_default();
             if state.lab.policy.lock().unwrap().compression && let Ok(v)=crate::context::preview(&value){

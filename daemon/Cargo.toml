@@ -1,6 +1,6 @@
 [package]
 name = "koino-labstudio-daemon"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 description = "Open-source local Rust control daemon and OpenAI gateway for KOINO labstudio on Google Colab"

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DAEMON_VERSION: &str = "2.1.0";
+pub const DAEMON_VERSION: &str = "2.2.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {
@@ -248,6 +248,7 @@ pub struct SharedState {
     pub telemetry_path: PathBuf,
     pub gateway_key: String,
     pub admin_key:String,
+    pub api_keys: Mutex<crate::api_keys::KeyStore>,
     pub lab:crate::lab::Lab,
     pub no_colab: AtomicBool,
     pub tunnel_child: Mutex<Option<std::process::Child>>,
@@ -262,7 +263,9 @@ impl SharedState {
         Arc::new(Self {
             config: RwLock::new(config),
             config_path,
-            admin_key:crate::lab::admin(&data_dir), lab:crate::lab::Lab::new(&data_dir),
+            admin_key:crate::lab::admin(&data_dir),
+            api_keys: Mutex::new(crate::api_keys::KeyStore::load(&data_dir)),
+            lab:crate::lab::Lab::new(&data_dir),
             data_dir,
             telemetry_path,
             gateway_key,

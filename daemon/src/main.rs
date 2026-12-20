@@ -1,4 +1,5 @@
 mod advisor;
+mod api_keys;
 mod colab_runtime;
 mod comparator;
 mod config;
@@ -857,7 +858,69 @@ mod tests {
         assert!(r1.contains("KA1"), "r1={r1}");
         assert!(r2.contains("KA2"), "r2={r2}");
         assert_eq!(accepted.load(Ordering::SeqCst), 1, "expected 1 reused TCP socket");
-        proxy::clear_upstream_pool();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn proxy_app_key_x_api_key_auth_usage_and_revoke() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = upstream.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let b = r#"{"choices":[{"message":{"role":"assistant","content":"APPKEY_OK"}}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#;
+                let r = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                );
+                let _ = s.write_all(r.as_bytes());
+            }
+        });
+
+        let (st, dir) = isolated_state("appkey");
+        st.config.write().unwrap().llm_upstream_port = up_port;
+        st.inner.lock().unwrap().state = state::ServerState::Running;
+        st.inner.lock().unwrap().colab_session_key = Some("sess-ak".into());
+        let (raw_key, rec) = st.api_keys.lock().unwrap().create("Freefall", true, false, false, false, 10, None).unwrap();
+        let kid = rec["id"].as_str().unwrap().to_string();
+
+        let llm_port = proxy::spawn_proxy_listener(Arc::clone(&st), ProxyKind::Llm).unwrap();
+        let tts_port = proxy::spawn_proxy_listener(Arc::clone(&st), ProxyKind::Tts).unwrap();
+
+        let send = |port: u16, key: &str, body: &str| -> String {
+            let req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#;
+        let tts_resp = send(tts_port, &raw_key, body);
+        assert!(tts_resp.starts_with("HTTP/1.1 403"), "got: {tts_resp}");
+
+        let ok_resp = send(llm_port, &raw_key, body);
+        assert!(ok_resp.contains("APPKEY_OK"), "got: {ok_resp}");
+        let _ = srv.join();
+
+        let pub_list = st.api_keys.lock().unwrap().list_public_json();
+        assert_eq!(pub_list["keys"][0]["name"], "Freefall");
+        assert_eq!(pub_list["keys"][0]["request_count"], 1);
+        assert_eq!(pub_list["keys"][0]["prompt_tokens"], 11);
+        assert_eq!(pub_list["keys"][0]["completion_tokens"], 7);
+
+        st.api_keys.lock().unwrap().revoke(&kid).unwrap();
+        let rev_resp = send(llm_port, &raw_key, body);
+        assert!(rev_resp.starts_with("HTTP/1.1 401"), "got: {rev_resp}");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
